@@ -1,7 +1,9 @@
-import { hash, safe, Version } from './dav'
+import { hash, syncPath as safe, preference, Version } from './dav'
 import type { Local } from './engine'
 export const plainNote = (p: string) =>
-  /\.md$/i.test(p) && !/\.excalidraw\.md$/i.test(p)
+  !p.split('/').some((s) => s.startsWith('.')) &&
+  /\.md$/i.test(p) &&
+  !/\.excalidraw\.md$/i.test(p)
 export interface Preview {
   reason: string
   token: string
@@ -113,7 +115,10 @@ export async function plan(
       action = intents.get(p)?.target ? '移动' : '本机缺失'
       if (seen.get(p) !== v?.hash) missing++
     } else if (!local)
-      action = disk.lazy && !/\.md$/i.test(p) ? '附件按需下载' : '下载'
+      action =
+        disk.lazy && !preference(p) && !/\.md$/i.test(p)
+          ? '附件按需下载'
+          : '下载'
     else if (!v) {
       action = '上传'
       newFiles++
@@ -187,11 +192,20 @@ export async function plan(
         /\.(locked|crypt|encrypted|enc|lockbit|ryk)$/i.test(e.path) &&
         e.action !== '内容一致',
     ).length >= 3
-  if (!reason && !force && !suspect) return
+  const sensitive = entries.some(
+    (e) =>
+      e.path.split('/').some((s) => s.startsWith('.')) &&
+      !base.has(e.path) &&
+      ['上传', '下载'].includes(e.action),
+  )
+  if (!reason && !force && !suspect && !sensitive) return
   return {
     reason: suspect
       ? '发现多份疑似加密或被改名的文件，请检查后继续。'
-      : reason || '文件在执行期间发生变化，请重新核对。',
+      : reason ||
+        (sensitive
+          ? '包含新增隐藏文件或偏好设置，请确认后再传输。'
+          : '文件在执行期间发生变化，请重新核对。'),
     entries,
     token: hash(JSON.stringify([tag, reason, signature.sort()])),
   }

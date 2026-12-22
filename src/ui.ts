@@ -1,3 +1,5 @@
+import { Report } from './report'
+import { preferences, selected } from './preferences'
 import { connectionHelp, type CheckStep } from './connection'
 import { WorkspaceHub } from './companion'
 import { rebuild } from './rebuild'
@@ -10,7 +12,8 @@ import { Modal, PluginSettingTab, Setting, Notice } from 'obsidian'
 import type InkRelay from './main'
 import type { Config } from './main'
 import { category, explain, Mode } from './feedback'
-import { Dav } from './dav'
+import { discover, hasExtras } from './optional'
+import { Dav, preference } from './dav'
 import type { Choice, Issue } from './engine'
 import { compare, assemble, highlights, PickSide } from './merge'
 
@@ -253,6 +256,14 @@ export class Compare extends Modal {
               { merged },
             )
           })
+      } else if (
+        preference(path) &&
+        left !== undefined &&
+        right !== undefined
+      ) {
+        const columns = el.createDiv({ cls: 'ink-columns' })
+        for (const text of [left, right])
+          columns.createEl('pre', { text, cls: 'ink-recovery-list' })
       } else {
         info(
           el,
@@ -265,27 +276,36 @@ export class Compare extends Modal {
       }
       const actions = el.createDiv({ cls: 'ink-actions ink-footer' })
       button(actions, this.p.t('稍后处理'), () => this.close())
-      button(actions, this.p.t('保留两份'), () =>
-        use(
-          this.p.t('保留两份'),
-          this.p.t(
-            '这台电脑的版本保留原名，服务器版本将以另一文件名另存，两份都会同步。',
+      if (!preference(path))
+        button(actions, this.p.t('保留两份'), () =>
+          use(
+            this.p.t('保留两份'),
+            this.p.t(
+              '这台电脑的版本保留原名，服务器版本将以另一文件名另存，两份都会同步。',
+            ),
+            { both: true },
           ),
-          { both: true },
-        ),
-      )
+        )
       button(actions, this.p.t('使用这台电脑的版本'), () =>
         use(
           this.p.t('同步这台电脑的版本'),
-          this.p.t('其他设备可能更新这篇笔记，服务器旧版仍可找回。'),
+          preference(path)
+            ? this.p.t('上传本机偏好，服务器旧版仍可找回。')
+            : this.p.t('其他设备可能更新这篇笔记，服务器旧版仍可找回。'),
           {},
         ),
       )
-      if (!issue.tombstone && plainNote(path))
+      if (!issue.tombstone && (plainNote(path) || preference(path)))
         button(actions, this.p.t('使用服务器上的版本'), () =>
           use(
-            this.p.t('更新这台电脑的笔记'),
-            this.p.t('先保留本机副本，再用服务器内容更新当前笔记。'),
+            preference(path)
+              ? this.p.t('更新本机偏好')
+              : this.p.t('更新这台电脑的笔记'),
+            preference(path)
+              ? this.p.t(
+                  '先备份本机偏好，再使用服务器版本。可能需要重启 Obsidian 才能生效。',
+                )
+              : this.p.t('先保留本机副本，再用服务器内容更新当前笔记。'),
             { adopt: true },
           ),
         )
@@ -795,6 +815,7 @@ export class Center extends Modal {
             ([path, x]) =>
               x.remote &&
               !x.tombstone &&
+              !preference(path) &&
               path.toLowerCase().includes(this.filter),
           )
           .slice(0, this.page)
@@ -1073,6 +1094,10 @@ export class Settings extends PluginSettingTab {
       text: tr('使用帮助', 'Getting started'),
     })
     help.onclick = () => p.help(() => select(0), c.language)
+    nav.createEl('button', {
+      cls: 'ink-feedback',
+      text: tr('问题反馈', 'Feedback'),
+    }).onclick = () => new Report(p.app, p.manifest.version, c.language).open()
     select(active)
     let el: HTMLElement = pages[0].panel
     const footer = wrapper.createDiv({ cls: 'ink-settings-footer' })
@@ -1464,7 +1489,11 @@ export class Settings extends PluginSettingTab {
     )
     const scopePage = el
     const scopeResult = el.createDiv({ cls: 'ink-scope-result' })
-    const clearScope = () => scopeResult.empty()
+    let scopeRevision = 0
+    const clearScope = () => {
+      scopeRevision++
+      scopeResult.empty()
+    }
     const pathList = (
       field: 'include' | 'exclude',
       title: string,
@@ -1505,8 +1534,8 @@ export class Settings extends PluginSettingTab {
     info(
       el,
       tr(
-        '按完整路径匹配，不支持 *.jsonl 等通配符。文件夹包含全部子目录。隐藏文件、配置目录和恢复副本始终跳过。',
-        'Use exact paths, not wildcards. Folders include subfolders. Hidden files, configuration and recovery copies are skipped.',
+        '按完整路径匹配，不支持 *.jsonl 等通配符。文件夹包含全部子目录。隐藏文件默认跳过，恢复副本始终排除。',
+        'Use exact paths, not wildcards. Folders include subfolders. Hidden items are off by default. Recovery copies are always excluded.',
       ),
     )
     new Setting(el)
@@ -1557,17 +1586,98 @@ export class Settings extends PluginSettingTab {
         }),
       )
     new Setting(el)
+      .setName(tr('同步隐藏文件和文件夹', 'Sync hidden files and folders'))
+      .setDesc(
+        tr(
+          '包括 .jsonl 等点开头的路径，仍遵循路径和附件规则。请先排除私人文件。配置目录由下方单独管理。',
+          'Include dotfiles under normal path and attachment rules. Exclude private files first. Configuration is managed separately below.',
+        ),
+      )
+      .addToggle((t) =>
+        t.setValue(c.hiddenFiles === true).onChange((v) => {
+          c.hiddenFiles = v
+          clearScope()
+        }),
+      )
+    const group = el.createEl('details', { cls: 'ink-config-group' })
+    const heading = group.createEl('summary')
+    const updateGroup = () => {
+      const n = selected(c).length
+      heading.setText(
+        tr('Obsidian 配置', 'Obsidian settings') +
+          ' · ' +
+          (n
+            ? tr('已选 ', 'Selected ') + n + ' / ' + preferences.length
+            : tr('不同步', 'Off')),
+      )
+    }
+    updateGroup()
+    info(
+      group,
+      tr(
+        '仅同步勾选的配置文件，排除路径仍有效。包含路径、附件和按需下载开关不影响这里。插件、工作区和续墨数据留在本机。',
+        'Only selected files sync. Exclusions apply. Include paths and attachment settings do not. Plugins, workspaces and InkRelay data stay local.',
+      ),
+    )
+    for (const [file, zh, en, desc, descEn] of preferences) {
+      new Setting(group)
+        .setName(tr(zh, en))
+        .setDesc(tr(desc, descEn) + ' · ' + p.app.vault.configDir + '/' + file)
+        .addToggle((t) =>
+          t.setValue(selected(c).some((f) => f === file)).onChange((on) => {
+            const files = new Set(selected(c))
+            if (on) files.add(file)
+            else files.delete(file)
+            c.preferenceFiles = [...files]
+            updateGroup()
+            clearScope()
+          }),
+        )
+    }
+    info(
+      el,
+      tr(
+        '开启以上任一项前，请先把各端升级到 0.0.4 或更高版本，旧版遇到隐藏路径会暂停。已有偏好不同时会保留两版供你选择。关闭后远端历史仍保留。',
+        'Upgrade every device to 0.0.4 or later first. Older versions stop on hidden paths. Conflicting preferences are kept for review. Turning sync off retains remote history.',
+      ),
+    )
+    new Setting(el)
       .setName(tr('本机文件清单', 'Local file list'))
       .setDesc(
         tr(
-          '按当前填写的规则检查 Obsidian 已索引的文件。仅检查范围，不上传文件，也不代表已同步。',
-          'Check the current rules against files indexed by Obsidian. This does not upload or verify transfer status.',
+          '检查已索引文件和上方选中的隐藏项与偏好。仅检查范围，不上传文件，也不代表已同步。',
+          'Check the current rules against indexed files and selected hidden items and preferences. This does not upload or verify transfer status.',
         ),
       )
       .addButton((b) =>
-        b.setButtonText(tr('检查同步范围', 'Check scope')).onClick(() => {
+        b.setButtonText(tr('检查同步范围', 'Check scope')).onClick(async () => {
           clearScope()
-          const { files, included, skipped } = coverage(p.app, c)
+          const current = scopeRevision
+          let extras
+          if (hasExtras(c)) {
+            scopeResult.setText(tr('正在检查…', 'Checking…'))
+            try {
+              extras = await discover(
+                p.vaultPath,
+                p.app.vault.configDir,
+                c,
+                (c.exclude || '').split('\n'),
+                () => current === scopeRevision,
+              )
+            } catch (e) {
+              if (current === scopeRevision)
+                scopeResult.setText(
+                  tr(
+                    '检查未完成，请核对目录访问权限。',
+                    'Check folder permissions and try again.',
+                  ) + String(e),
+                )
+              return
+            }
+            if (current !== scopeRevision) return
+            scopeResult.empty()
+          }
+          const { files, included, skipped } = coverage(p.app, c, extras)
           const reasons = {
             config: tr('配置目录', 'Configuration folder'),
             recovery: tr('恢复副本', 'Recovery copy'),
@@ -1622,7 +1732,10 @@ export class Settings extends PluginSettingTab {
                           : (f.size / 1048576).toFixed(2) + ' MiB'
                       return (
                         (f.reason
-                          ? tr('跳过 · ', 'Skipped · ') + reasons[f.reason]
+                          ? tr('跳过 · ', 'Skipped · ') +
+                            (f.preference && f.reason === 'size'
+                              ? tr('偏好超过 1 MiB', 'Preference over 1 MiB')
+                              : reasons[f.reason])
                           : tr('纳入', 'Included')) +
                         '  ' +
                         f.path +
@@ -1633,7 +1746,7 @@ export class Settings extends PluginSettingTab {
                     })
                     .join('\n')
                 : tr(
-                    '没有匹配的已索引文件。请核对路径和文件名。以点开头的文件或目录（如 .jsonl）会隐藏，记录.jsonl 则属于附件。',
+                    '没有匹配的文件。请核对路径和开关。.jsonl 需要同时开启隐藏文件和附件，记录.jsonl 只需开启附件。',
                     'No indexed match. Check the path. Dotfiles like .jsonl are hidden. log.jsonl is an attachment.',
                   ),
             )

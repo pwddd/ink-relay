@@ -1,5 +1,9 @@
-### 续墨 · InkRelay 0.0.3
+### 续墨 · InkRelay 0.0.4
 
+- 在设置或命令面板打开「问题反馈」，选择故障、建议、新功能或其他问题。可用 GitHub 令牌直接公开提交文字，也可在 GitHub 网页粘贴、拖入截图后发布。
+- 在「同步范围」中单独开启隐藏文件，或展开「Obsidian 配置」勾选子项，默认全部关闭。开启前请先将所有设备升级到 0.0.4 或更高版本，旧版遇到隐藏路径会暂停。关闭后远端历史仍保留。
+- 隐藏文件仍遵守路径和附件规则，建议先排除私人内容并检查同步范围。配置目录单独管理。可分别选择外观、快捷键、每日笔记、模板、关系图谱、书签和属性类型，支持自定义配置目录。排除规则优先，包含路径和附件开关不限制这两项。
+- 已有偏好不同时保留双方版本，确认采用服务器版本前备份本机内容。可能需要重启 Obsidian。主题、插件、工作区和续墨自身数据不会随偏好上传。
 - 设置菜单与控件垂直居中。「检查同步范围」可搜索文件并查看跳过原因，路径排除优先。「数据保护」改为「备份与冲突」。
 - 新库首次启用自动显示使用引导，可随时跳过。已有配置的库升级时不弹窗。
 - 点击「使用帮助」或在命令面板搜索同名命令，可重新查看。查看引导不会丢失正在填写的设置。
@@ -7,8 +11,8 @@
 
 Obsidian 桌面同步插件，支持 WebDAV、S3 兼容存储和共享文件夹。提供同步预演、附件按需下载、冲突比较、保留两份和本机历史恢复。
 
-**桌面安装**　下载 `ink-relay-0.0.3.zip`，解压到知识库的 `.obsidian/plugins/` 下，确认插件目录为 `ink-relay`。使用 Obsidian 1.11.4 或以上版本。首次同步前请独立备份，并核对同步范围。
+**桌面安装**　下载 `ink-relay-0.0.4.zip`，解压到知识库的 `.obsidian/plugins/` 下，确认插件目录为 `ink-relay`。使用 Obsidian 1.11.4 或以上版本。首次同步前请独立备份，并核对同步范围。
 
-**可选组件**　`ink-relay-server-0.0.3.zip` 是自托管协作服务，服务端明文保存共享内容。轻量试用包 `ink-relay-mobile-0.0.3.zip` 仅支持共享工作区，尚未通过手机真机验证。同一库只安装一种插件包。
+**可选组件**　`ink-relay-server-0.0.4.zip` 是自托管协作服务，服务端明文保存共享内容。轻量试用包 `ink-relay-mobile-0.0.4.zip` 仅支持共享工作区，尚未通过手机真机验证。同一库只安装一种插件包。
 
-[使用说明](https://github.com/pwddd/ink-relay/blob/0.0.3/README.md) · [冲突处理](https://github.com/pwddd/ink-relay/blob/0.0.3/CONFLICTS.md) · [协作服务](https://github.com/pwddd/ink-relay/blob/0.0.3/SERVER.md)
+[使用说明](https://github.com/pwddd/ink-relay/blob/0.0.4/README.md) · [冲突处理](https://github.com/pwddd/ink-relay/blob/0.0.4/CONFLICTS.md) · [协作服务](https://github.com/pwddd/ink-relay/blob/0.0.4/SERVER.md)

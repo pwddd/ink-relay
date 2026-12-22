@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { randomUUID, createHash } from 'node:crypto'
 import { gzip, gunzip } from 'node:zlib'
 import { promisify } from 'node:util'
-import { safe, hash, validHash } from './dav'
+import { syncPath as safe, hash, validHash } from './dav'
 import { maxFile, partSize } from './journal'
 import type { Disk } from './local'
 const pack = promisify(gzip),

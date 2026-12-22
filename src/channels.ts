@@ -1,3 +1,4 @@
+import { hasExtras, selected } from './preferences'
 import { promises as fs, constants } from 'node:fs'
 import { join, relative, isAbsolute, sep, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -64,8 +65,8 @@ class Folder {
   private async check() {
     if (!this.root) {
       if (!isAbsolute(this.base)) throw Error('请选择知识库之外的绝对路径')
-      const dir = await fs.realpath(resolve(this.base))
-      if (related(dir, await fs.realpath(this.vault)))
+      const dir = await metadata(() => fs.realpath(resolve(this.base)))
+      if (related(dir, await metadata(() => fs.realpath(this.vault))))
         throw Error('同步目录与知识库不能互相包含')
       const root = join(dir, 'ink-relay-v2')
       await fs.mkdir(root, { mode: 0o700 }).catch((e) => {
@@ -255,6 +256,14 @@ export function connect(
         .sort(),
       !!c.directoryLockMode,
       c.delayHours ?? 24,
+      ...(hasExtras(c)
+        ? [
+            {
+              hiddenFiles: c.hiddenFiles === true,
+              preferenceFiles: selected(c),
+            },
+          ]
+        : []),
       ...((c.include || '').trim()
         ? [
             (c.include || '')

@@ -41,6 +41,38 @@ module.exports = async function scopeCheck(app, folder, id) {
       fill(view.querySelector('input'), '.jsonl')
       return view.querySelector('pre').textContent
     }
+    click('问题反馈')
+    const findReport = () =>
+      root.ownerDocument.querySelector('.ink-report') ||
+      document.querySelector('.ink-report')
+    await until(() => findReport()?.querySelector('select'), 'feedback')
+    const modal = findReport()
+    check(modal.querySelector('select').options.length === 4, 'categories')
+    modal.querySelector('button').click()
+    check(
+      modal.querySelector('[role=status]').textContent.includes('标题'),
+      'empty report validation',
+    )
+    const opened = []
+    const windows = [...new Set([window, root.ownerDocument.defaultView])]
+    const original = windows.map((w) => w.open)
+    try {
+      for (const w of windows) w.open = (url) => opened.push(url)
+      modal.querySelector('select').selectedIndex = 2
+      modal.querySelector('select').dispatchEvent(new Event('change'))
+      fill(modal.querySelector('input[type=text]'), '测试功能')
+      fill(modal.querySelector('textarea'), '详细描述')
+      modal.querySelector('button').click()
+      const url = new URL(opened[0])
+      check(
+        url.pathname === '/pwddd/ink-relay/issues/new' &&
+          url.searchParams.get('title') === '[新功能] 测试功能',
+        'report prefill',
+      )
+    } finally {
+      windows.forEach((w, i) => (w.open = original[i]))
+    }
+    modal.querySelector('.ink-report-close').click()
     let delta = 0,
       rows = 0
     for (const label of [
@@ -93,8 +125,67 @@ module.exports = async function scopeCheck(app, folder, id) {
         'delivery controls changed scope',
       )
     } else check(inspect().includes('没有匹配'), 'hidden JSONL included')
+    const scan = async () => {
+      click('检查同步范围')
+      await until(() => root.querySelector('.ink-scope-result input'), 'scan')
+      return root.querySelector('.ink-scope-result pre').textContent
+    }
+    toggle('同步隐藏文件和文件夹')
+    const hidden = await scan()
+    check(
+      hidden.includes('纳入  .jsonl') && !hidden.includes('.obsidian/'),
+      'hidden scope ' + hidden,
+    )
+    const summary = root.querySelector('.ink-config-group summary')
+    check(
+      summary.textContent.includes('不同步') && !summary.parentElement.open,
+      'group default',
+    )
+    summary.click()
+    toggle('外观')
+    const appearance = await scan()
+    check(
+      appearance.includes('纳入  .obsidian/appearance.json') &&
+        !appearance.includes('hotkeys.json'),
+      'appearance scope ' + appearance,
+    )
+    toggle('快捷键')
+    toggle('同步隐藏文件和文件夹')
+    const prefs = await scan()
+    check(
+      prefs.includes('纳入  .obsidian/hotkeys.json') &&
+        !prefs.includes('纳入  .jsonl') &&
+        !prefs.includes('plugins/'),
+      'hotkeys scope ' + prefs,
+    )
+    toggle('外观')
+    toggle('快捷键')
+    for (const [name, file] of [
+      ['每日笔记', 'daily-notes'],
+      ['模板', 'templates'],
+      ['书签', 'bookmarks'],
+      ['属性类型', 'types'],
+      ['关系图谱', 'graph'],
+    ]) {
+      toggle(name)
+      summary.click()
+      check(
+        summary.textContent.includes('已选 1 / 7') &&
+          !summary.parentElement.open,
+        'count',
+      )
+      const result = await scan()
+      check(
+        result.includes('纳入  .obsidian/' + file + '.json') &&
+          result.split('.obsidian/').length === 2,
+        'isolation ' + result,
+      )
+      summary.click()
+      toggle(name)
+    }
     app.setting.close()
     Object.assign(p.config, {
+      preferenceFiles: ['templates.json'],
       channel: 'folder',
       url: join(folder, '..', 'scope-repo'),
       enabled: true,
@@ -103,6 +194,17 @@ module.exports = async function scopeCheck(app, folder, id) {
     await until(async () => {
       if (p.busy) return false
       if (p.engine?.preview) await p.approve(p.engine.preview.token)
+      signal(
+        'progress',
+        JSON.stringify([
+          p.problem,
+          p.engine?.preview?.reason,
+          p.engine?.preview?.token,
+          p.engine?.history?.length,
+          p.engine?.issues?.size,
+          p.lastSuccess,
+        ]),
+      )
       return p.lastSuccess && !p.engine?.preview
     }, 'approval')
     await until(
@@ -119,6 +221,42 @@ module.exports = async function scopeCheck(app, folder, id) {
       !p.engine.history.some((v) => v.path === '.jsonl'),
       'dotfile transmitted',
     )
+    const path = '.obsidian/templates.json'
+    const template = () =>
+      JSON.parse(fs.readFileSync(join(folder, path), 'utf8')).folder
+    await until(
+      () => !p.busy && p.engine.history.some((v) => v.path === path),
+      'missing templates',
+    )
+    check(
+      template() === id &&
+        !p.engine.history.some(
+          (v) => v.path.startsWith('.obsidian/') && v.path !== path,
+        ),
+      'unselected configuration or automatic overwrite',
+    )
+    const issue = p.engine.issues.get(path)
+    if (issue) {
+      const winner = JSON.parse(
+        fs.readFileSync(join(folder, issue.copy), 'utf8'),
+      ).folder
+      check(winner !== id, 'invalid preference conflict')
+      await p.run({ path, issue, adopt: true })
+      check(
+        template() === winner,
+        'manual adoption failed ' + JSON.stringify(p.engine.issues.get(path)),
+      )
+      const backup = fs
+        .readdirSync(join(folder, 'WebDAV-Recovery'))
+        .find((n) => n.startsWith('更新前-templates'))
+      check(
+        backup &&
+          JSON.parse(
+            fs.readFileSync(join(folder, 'WebDAV-Recovery', backup), 'utf8'),
+          ).folder === id,
+        'missing local backup',
+      )
+    }
     signal('first-received', 'received')
     await until(() => fs.existsSync(join(folder, '.change-jsonl')), 'barrier')
     const changed = '{"x":1}\n{"x":2}\n'
@@ -147,11 +285,12 @@ module.exports = async function scopeCheck(app, folder, id) {
         id,
         rows,
         delta,
+        templates: template(),
         JSONL: 'byte-equal',
         update: id === 'A' ? 'sent' : 'preserved both',
       }),
     )
   } catch (e) {
-    signal('error', String(e))
+    signal('error', String(e) + e.stack)
   }
 }

@@ -11,7 +11,8 @@ import {
   heads,
   Index,
   key,
-  safe,
+  syncPath as safe,
+  preference,
   validHash,
   Version,
 } from './dav'
@@ -33,6 +34,7 @@ export interface Local {
   allowed?(p: string): boolean
   size?(path: string): number
   list(): string[]
+  refreshExtras?(dirty?: Set<string>): Promise<void>
   read(p: string): Promise<Buffer | null>
   create(p: string, data: Buffer): Promise<void>
   replace(
@@ -181,6 +183,7 @@ export class Engine {
     }
   }
   noteRemoval(path: string, target?: string) {
+    if (preference(path) || (target && preference(target))) return
     const old = this.base.get(path)
     if (
       !old ||
@@ -220,6 +223,7 @@ export class Engine {
       progress?.(++done, ids.size)
     }
     const currentHeads = heads(current)
+    await this.disk.refreshExtras?.()
     const findings = new Map<string, string>()
     const paths = new Set([
       ...this.disk.list(),
@@ -250,6 +254,7 @@ export class Engine {
         version &&
         !local &&
         this.disk.lazy &&
+        !preference(p) &&
         !base &&
         !/\.md$/i.test(p)
       )
@@ -459,6 +464,9 @@ export class Engine {
   }
   // Serialized by the plugin. Missing dirty set means a full reconciliation.
   async run(dirty?: Set<string>, choice?: Choice) {
+    await this.disk.refreshExtras?.(
+      this.previous && !this.forcePreview ? dirty : undefined,
+    )
     const verified = new Set<string>()
     const copies = new Map<string, string>()
     const applied = new Map<string, string>()
@@ -1096,7 +1104,12 @@ export class Engine {
             })
             return
           }
-          if (this.disk.lazy && !/\.md$/i.test(p) && !this.requested.has(p)) {
+          if (
+            this.disk.lazy &&
+            !preference(p) &&
+            !/\.md$/i.test(p) &&
+            !this.requested.has(p)
+          ) {
             this.deferred.add(p)
             return
           }
@@ -1135,7 +1148,7 @@ export class Engine {
               remote !== emptyHash &&
               !this.held.has(p) &&
               !this.disk.recent?.(p))) &&
-          plainNote(p)
+          (plainNote(p) || (adopt && preference(p)))
         ) {
           const incoming = await this.dav.get(remote)
           await this.disk.replace(p, data, incoming, !!adopt)

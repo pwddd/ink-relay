@@ -1,0 +1,29 @@
+name: Classify public feedback
+on:
+  issues:
+    types: [opened]
+permissions:
+  issues: write
+jobs:
+  label:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Apply feedback category
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          case "$(jq -r '.issue.title' "$GITHUB_EVENT_PATH")" in
+            '[Bug] '*) label=bug; color=d73a4a ;;
+            '[建议] '*) label=suggestion; color=1d76db ;;
+            '[新功能] '*) label=enhancement; color=a2eeef ;;
+            '[其他] '*) label=question; color=d876e3 ;;
+            *) exit 0 ;;
+          esac
+          number=$(jq -er '.issue.number | numbers' "$GITHUB_EVENT_PATH")
+          root="repos/$GITHUB_REPOSITORY"
+          gh api "$root/labels/$label" --silent 2>/dev/null ||
+            gh api "$root/labels" -f name="$label" -f color="$color" --silent ||
+            gh api "$root/labels/$label" --silent
+          gh api "$root/issues/$number/labels" -f "labels[]=$label" --silent

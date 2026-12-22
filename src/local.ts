@@ -1,3 +1,12 @@
+import {
+  discover,
+  hasExtras,
+  localPath,
+  validPreference,
+  type OptionalScope,
+  type ExtraFile,
+} from './optional'
+import { preference } from './dav'
 import { scopeMatcher } from './health'
 import { plainNote } from './safety'
 import { setTimeout as expire } from 'node:timers'
@@ -7,7 +16,7 @@ import { join, dirname, basename, extname } from 'node:path'
 import { partSize } from './journal'
 import type { Archive } from './history'
 import { randomUUID, createHash } from 'node:crypto'
-import { copies, hash, limit, safe, key } from './dav'
+import { copies, hash, limit, syncPath as safe, key } from './dav'
 import { Local, State } from './engine'
 
 const missing = (e: unknown) => (e as NodeJS.ErrnoException).code === 'ENOENT'
@@ -45,7 +54,7 @@ export class Disk implements Local {
     private app: App,
     dir: string,
     identity: string,
-    exclusions: string[],
+    private exclusions: string[],
     private active: () => boolean,
     public recent: (p: string) => boolean = () => false,
     private typing: (p: string) => boolean = () => false,
@@ -53,12 +62,14 @@ export class Disk implements Local {
     notesOnly = false,
     includes: string[] = [],
     public lazy = false,
+    private options: OptionalScope = {},
   ) {
     this.scope = scopeMatcher(
       app.vault.configDir,
       includes,
       exclusions,
       notesOnly,
+      options,
     )
     this.root = (app.vault.adapter as FileSystemAdapter).getBasePath()
     this.stateFile = join(this.root, dir, 'state-' + hash(identity) + '.json')
@@ -228,14 +239,43 @@ export class Disk implements Local {
   allowed(p: string) {
     return !this.scope(p)
   }
+  private extraFiles = new Map<string, ExtraFile>()
+  private lastExtra = 0
+  async refreshExtras(dirty?: Set<string>) {
+    if (
+      !hasExtras(this.options) ||
+      (dirty && Date.now() - this.lastExtra < 15000)
+    )
+      return
+    const files = await discover(
+      this.root,
+      this.app.vault.configDir,
+      this.options,
+      this.exclusions,
+      this.active,
+    )
+    this.check()
+    const next = new Map(
+      files.filter((f) => this.allowed(f.path)).map((f) => [f.path, f]),
+    )
+    if (dirty) {
+      for (const [p, f] of next)
+        if (this.extraFiles.get(p)?.stamp !== f.stamp) dirty.add(p)
+      for (const p of this.extraFiles.keys()) if (!next.has(p)) dirty.add(p)
+    }
+    this.extraFiles = next
+    this.lastExtra = Date.now()
+  }
   size(path: string) {
+    if (this.extraFiles.has(path)) return this.extraFiles.get(path)!.size
     return this.app.vault.getFileByPath(path)?.stat?.size ?? 0
   }
   list() {
     return this.app.vault
       .getFiles()
       .map((f) => f.path)
-      .filter((p) => this.allowed(p))
+      .filter((p) => this.allowed(p) && !this.extraFiles.has(p))
+      .concat([...this.extraFiles.keys()])
   }
   private async path(p: string, create = false, recovery = false) {
     this.check()
@@ -248,6 +288,7 @@ export class Disk implements Local {
       )
     )
       throw Error('路径已排除')
+    if (!recovery) p = localPath(p, this.app.vault.configDir)
     let dir = this.root
     const device = (await fs.stat(dir)).dev
     for (const part of p.split('/').slice(0, -1)) {
@@ -264,6 +305,7 @@ export class Disk implements Local {
   }
   archive?: Archive
   async *chunks(p: string) {
+    if (preference(p)) throw Error('偏好设置超过 1 MiB')
     const path = await this.path(p)
     const st = await fs.lstat(path)
     if (!st.isFile() || st.nlink !== 1 || st.size > this.maxBytes)
@@ -310,6 +352,7 @@ export class Disk implements Local {
     chunks: AsyncIterable<Buffer>,
     recovery = false,
   ) {
+    if (preference(p)) throw Error('偏好设置超过 1 MiB')
     if (size > this.maxBytes) throw Error('跳过大文件')
     const target = await this.path(p, true, recovery),
       tmp = join(dirname(target), '.sync-' + randomUUID())
@@ -346,6 +389,7 @@ export class Disk implements Local {
     try {
       const path = await this.path(p)
       const st = await fs.lstat(path)
+      if (preference(p) && st.size > 1048576) throw Error('偏好设置超过 1 MiB')
       if (!st.isFile() || st.size > this.maxBytes || st.nlink !== 1)
         throw Error('跳过特殊文件、硬链接或大文件')
       const f = await fs.open(path, constants.O_RDONLY | constants.O_NOFOLLOW)
@@ -358,6 +402,7 @@ export class Disk implements Local {
           data.length !== st.size
         )
           throw Error('读取时文件变化')
+        validPreference(p, data)
         return data
       } finally {
         await f.close()
@@ -368,6 +413,7 @@ export class Disk implements Local {
     }
   }
   async create(p: string, data: Buffer) {
+    validPreference(p, data)
     if (data.length > this.maxBytes) throw Error('跳过大文件')
     const path = await this.path(p, true)
     this.check()
@@ -438,6 +484,27 @@ export class Disk implements Local {
   }
   async replace(p: string, old: Buffer, data: Buffer, explicit = false) {
     if (data.length > this.maxBytes) throw Error('跳过大文件')
+    if (preference(p) && explicit) {
+      validPreference(p, data)
+      await this.path(p)
+      await this.archive?.capture(p, old, true)
+      await this.copy(p, old, '更新前')
+      if (!(await this.read(p))?.equals(old))
+        throw Error('偏好已变化，请重新检查')
+      await this.app.vault.adapter.process(
+        localPath(p, this.app.vault.configDir),
+        (current) => {
+          this.check()
+          if (!Buffer.from(current).equals(old))
+            throw Error('偏好已变化，请重新检查')
+          return data.toString('utf8')
+        },
+      )
+      if (!(await this.read(p))?.equals(data))
+        throw Error('写入后内容变化，已保留旧版')
+      await this.archive?.capture(p, data)
+      return
+    }
     if (!plainNote(p)) throw Error('仅允许替换普通 Markdown 笔记')
     const file = this.app.vault.getFileByPath(p)
     if (!file) throw Error('等待 Obsidian 识别文件')

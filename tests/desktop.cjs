@@ -499,6 +499,7 @@ DocumentRoot "${web}"
       fs.mkdirSync(join(vault,'项目'))
       if(id==='A')fs.writeFileSync(join(vault,'项目/记录.jsonl'),'{"x":1}\n')
       fs.writeFileSync(join(vault,'.jsonl'),'hidden')
+      for(const pref of ['appearance','hotkeys','daily-notes','templates','graph','bookmarks','types'])write(join(vault,'.obsidian',pref+'.json'),pref==='templates'?{folder:id}:{})
       fs.writeFileSync(join(vault,'readme.md'),'hello')
     }
     write(join(vault, '.obsidian/community-plugins.json'), [
@@ -599,7 +600,9 @@ DocumentRoot "${web}"
     await gate('first-received')
     send('change-jsonl')
     await gate('scope')
-    for(const id of ids)console.log(id,fs.readFileSync(join(root,id,'.scope'),'utf8'))
+    const results=ids.map(id=>JSON.parse(fs.readFileSync(join(root,id,'.scope'),'utf8')))
+    console.log(results)
+    if(new Set(results.map(x=>x.templates)).size!==1)throw Error('template preferences did not converge')
     return
   }
   if (useHub) {

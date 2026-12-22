@@ -1,3 +1,5 @@
+import { Report } from './report'
+import { selected } from './preferences'
 import { registerGuide } from './guide'
 import { registerHub } from './companion'
 import { storedKeys } from './privacy'
@@ -9,7 +11,7 @@ import { interval } from './safety'
 import { MarkdownView, Notice, Plugin, TFile } from 'obsidian'
 import { randomUUID } from 'node:crypto'
 import { Presence, Activity } from './presence'
-import { Dav, hash, safe } from './dav'
+import { Dav, hash, syncPath as safe } from './dav'
 import { Engine, Choice } from './engine'
 import { Disk } from './local'
 import { counts, explain, Hints, Mode } from './feedback'
@@ -45,6 +47,8 @@ export const defaults = {
   lines: false,
   mode: 'standard' as Mode,
   notesOnly: false,
+  hiddenFiles: false,
+  preferenceFiles: [] as string[],
   maxMB: 64,
   autoMerge: false,
   smart: false,
@@ -60,6 +64,9 @@ export const defaults = {
 export type Config = typeof defaults
 export function loadConfig(saved?: Partial<Config> | null): Config {
   const config = { ...structuredClone(defaults), ...saved }
+
+  config.preferenceFiles = selected(config)
+  config.hiddenFiles = config.hiddenFiles === true
   // Earlier versions enabled presence by default. Ask for fresh consent.
   if (saved?.privacyVersion !== defaults.privacyVersion) {
     config.presence = config.lines = false
@@ -523,6 +530,16 @@ export default class InkRelay extends Plugin {
       },
     )
     this.addCommand({
+      id: 'send-feedback',
+      name: this.config.language === 'en' ? 'Send feedback' : '问题反馈',
+      callback: () =>
+        new Report(
+          this.app,
+          this.manifest.version,
+          this.config.language,
+        ).open(),
+    })
+    this.addCommand({
       id: 'review-next',
       name: '预演下一次同步',
       callback: () => void this.previewNext(),
@@ -812,6 +829,7 @@ export default class InkRelay extends Plugin {
           .map((x) => x.trim().replace(/\/+$/, ''))
           .filter(Boolean),
         c.lazy,
+        { hiddenFiles: c.hiddenFiles, preferenceFiles: selected(c) },
       )
       if (this.archive) {
         this.archive.quota = Math.max(1, c.historyMB) * 1048576

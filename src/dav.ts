@@ -1,3 +1,5 @@
+import { preference } from './preferences'
+export { preference }
 import { blocksOf } from './journal'
 import { createHash as streamHash } from 'node:crypto'
 import { Envelope } from './privacy'
@@ -49,6 +51,35 @@ export function safe(p: string) {
     p.split('/')[0].toLowerCase() !== copies.toLowerCase()
   )
 }
+// The journal can describe opt-in files even when this device excludes them.
+export function syncPath(p: string) {
+  if (typeof p !== 'string') return false
+  if (
+    /(?:^|\/)plugins\/ink-relay(?:\/|$)/i.test(p) &&
+    p.split('/').some((s) => s.startsWith('.'))
+  )
+    return false
+  if (safe(p) || preference(p)) return true
+  if (p.length >= 4096 || !p.includes('.')) return false
+  const parts = p.split('/')
+  for (const s of parts) {
+    if (!s.startsWith('.')) continue
+    if (
+      s === '.' ||
+      s === '..' ||
+      s.endsWith('.') ||
+      /^\.(?:obsidian|git|svn|hg|trash|ssh|gnupg|aws|env|npmrc|netrc|credentials|config|vscode|idea|github|ds_store|sync-|_|stfolder|stversions)/i.test(
+        s,
+      )
+    )
+      return false
+  }
+  return safe(
+    parts
+      .map((s) => (s.startsWith('.') ? 'hidden-' + s.slice(1) : s))
+      .join('/'),
+  )
+}
 export const key = (p: string) => p.normalize('NFC').toLowerCase()
 export function heads(index: Index) {
   if (
@@ -66,11 +97,13 @@ export function heads(index: Index) {
         (!Number.isSafeInteger(v.bytes) || v.bytes < 0 || v.bytes > maxFile)) ||
       (v.deleted !== undefined && v.deleted !== true) ||
       (v.movedTo !== undefined &&
-        (!v.deleted || !safe(v.movedTo) || key(v.movedTo) === key(v.path))) ||
+        (!v.deleted ||
+          !syncPath(v.movedTo) ||
+          key(v.movedTo) === key(v.path))) ||
       (v.fileId !== undefined && !validHash(v.fileId)) ||
       (v.device !== undefined &&
         (typeof v.device !== 'string' || v.device.length > 64)) ||
-      !safe(v.path) ||
+      !syncPath(v.path) ||
       !validHash(v.hash) ||
       !Number.isSafeInteger(v.time)
     )
