@@ -1,7 +1,7 @@
 {
   "id": "ink-relay",
   "name": "续墨 · InkRelay",
-  "version": "0.0.2",
+  "version": "0.0.3",
   "minAppVersion": "1.11.4",
   "description": "换一台设备，接着写。通过 WebDAV、S3 或共享文件夹同步笔记，比较冲突并离线恢复本机历史。",
   "author": "pwddd",

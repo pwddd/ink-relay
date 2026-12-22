@@ -255,6 +255,15 @@ export function connect(
         .sort(),
       !!c.directoryLockMode,
       c.delayHours ?? 24,
+      ...((c.include || '').trim()
+        ? [
+            (c.include || '')
+              .split('\n')
+              .map((v) => v.trim())
+              .filter(Boolean)
+              .sort(),
+          ]
+        : []),
     ]),
   )
   return backend

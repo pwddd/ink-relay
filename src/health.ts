@@ -1,6 +1,6 @@
 import type { App } from 'obsidian'
 import type { Config } from './main'
-import { key, safe } from './dav'
+import { copies, key, safe } from './dav'
 
 export async function warnings(app: App, root: string) {
   const found = new Set<string>()
@@ -33,31 +33,56 @@ export async function warnings(app: App, root: string) {
   }
   return [...found]
 }
-export function coverage(app: App, c: Config) {
-  const includes = (c.include || '')
-    .split('\n')
-    .map((x) => key(x.trim().replace(/\/+$/, '')))
-    .filter(Boolean)
-  const exclusions = c.exclude
-    .split('\n')
-    .map((x) => key(x.trim().replace(/\/+$/, '')))
-    .filter(Boolean)
-  const skipped: string[] = []
-  let included = 0
-  for (const f of app.vault.getFiles()) {
-    const name = key(f.path)
-    if (
-      !safe(f.path) ||
-      (app.vault.configDir &&
-        name.startsWith(key(app.vault.configDir) + '/')) ||
-      (includes.length > 0 &&
-        !includes.some((x) => name === x || name.startsWith(x + '/'))) ||
-      (c.notesOnly && !name.endsWith('.md')) ||
-      f.stat.size > c.maxMB * 1048576 ||
-      exclusions.some((x) => name === x || name.startsWith(x + '/'))
-    )
-      skipped.push(f.path)
-    else included++
+export function scopeMatcher(
+  configDir: string,
+  includes: string[],
+  excludes: string[],
+  notesOnly: boolean,
+) {
+  const normalize = (paths: string[]) =>
+    paths.map((x) => key(x.trim().replace(/\/+$/, ''))).filter(Boolean)
+  const only = normalize(includes),
+    omit = normalize(excludes),
+    config = key(configDir || '')
+  return (
+    path: string,
+  ):
+    | 'config'
+    | 'recovery'
+    | 'hidden'
+    | 'unsafe'
+    | 'excluded'
+    | 'outside'
+    | 'notesOnly'
+    | undefined => {
+    const name = key(path)
+    const matches = (rule: string) =>
+      name === rule || name.startsWith(rule + '/')
+    if (config && matches(config)) return 'config'
+    if (matches(key(copies))) return 'recovery'
+    if (path.split('/').some((s) => s.startsWith('.'))) return 'hidden'
+    if (!safe(path)) return 'unsafe'
+    if (omit.some(matches)) return 'excluded'
+    if (only.length && !only.some(matches)) return 'outside'
+    if (notesOnly && !name.endsWith('.md')) return 'notesOnly'
+    return undefined
   }
-  return { included, skipped }
+}
+
+export function coverage(app: App, c: Config) {
+  const match = scopeMatcher(
+    app.vault.configDir,
+    (c.include || '').split('\n'),
+    (c.exclude || '').split('\n'),
+    c.notesOnly,
+  )
+  const skipped: string[] = []
+  const files = app.vault.getFiles().map((f) => {
+    const reason =
+      match(f.path) ??
+      (f.stat.size > c.maxMB * 1048576 ? ('size' as const) : undefined)
+    if (reason) skipped.push(f.path)
+    return { path: f.path, size: f.stat.size, reason }
+  })
+  return { included: files.length - skipped.length, skipped, files }
 }

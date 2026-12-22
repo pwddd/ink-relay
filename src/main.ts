@@ -1,3 +1,4 @@
+import { registerGuide } from './guide'
 import { registerHub } from './companion'
 import { storedKeys } from './privacy'
 import { translate } from './i18n'
@@ -469,8 +470,10 @@ export default class InkRelay extends Plugin {
       this.drawHint()
     }
   }
+  help!: ReturnType<typeof registerGuide>
   async onload() {
-    this.config = loadConfig(await this.loadData())
+    const saved = await this.loadData()
+    this.config = loadConfig(saved)
     if (this.manifest.dir)
       this.archive = new Archive(
         join(this.vaultPath, this.manifest.dir, 'local-history'),
@@ -497,6 +500,28 @@ export default class InkRelay extends Plugin {
     this.drawStatus()
     this.addSettingTab(new Settings(this))
     registerHub(this)
+    this.help = registerGuide(
+      this,
+      saved == null,
+      false,
+      () => this.config.language,
+      () => {
+        const settings = (this.app as any).setting
+        if (!settings?.openTabById) {
+          new Notice(
+            this.config.language === 'en'
+              ? 'Open InkRelay in Settings.'
+              : '请在 Obsidian 设置中选择续墨。',
+          )
+          return
+        }
+        // Let Obsidian finish closing the guide and restore focus first.
+        window.requestAnimationFrame(() => {
+          settings.open()
+          settings.openTabById(this.manifest.id)
+        })
+      },
+    )
     this.addCommand({
       id: 'review-next',
       name: '预演下一次同步',

@@ -17,6 +17,7 @@ const launch = (file, args) => {
   return child
 }
 let hub, hubServer
+const scopeTest=process.argv.includes('--scope')
 const useHub = process.argv.includes('--hub')
 const external = process.env.IR_NAS_BRIDGE
 const storage = process.env.IR_SMB_TEMP
@@ -79,6 +80,34 @@ async function driver(app, folder, alias, url, key, nas) {
   const p = app.plugins.getPlugin('ink-relay')
   try {
     await pause(() => p?.status)
+    const guideButton=text=>[document,app.setting.activeTab?.containerEl?.ownerDocument].flatMap(doc=>[...(doc?.querySelectorAll('.ink-guide button')??[])]).find(el=>el.textContent===text)
+    await pause(()=>guideButton('跳过'))
+    const go=text=>{
+      const b=guideButton(text)
+      if(!b)throw Error('missing guide button '+text)
+      b.click()
+    }
+    if(alias==='A'){
+      go('下一步')
+      go('上一步')
+      if(document.querySelector('.ink-guide progress')?.value!==1)throw Error('guide progress')
+      for(let i=0;i<3;i++)go('下一步')
+      go('前往连接设置')
+      await pause(()=>app.setting.activeTab?.id==='ink-relay' && app.setting.activeTab.containerEl?.querySelector('.ink-help')?.isConnected)
+      const settings=app.setting.activeTab.containerEl
+      const field=settings.querySelector('.ink-settings .ink-page input')
+      field.value='https://draft.invalid/notes/'
+      field.dispatchEvent(new Event('input',{bubbles:true}))
+      settings.querySelector('.ink-help').click()
+      await pause(()=>guideButton('下一步'))
+      for(let i=0;i<3;i++)go('下一步')
+      go('前往连接设置')
+      if(!field.isConnected || field.value!=='https://draft.invalid/notes/' || p.config.url || p.engine) throw Error('guide changed settings')
+      app.setting.close()
+    }else go('跳过')
+    await pause(()=>!document.querySelector('.ink-guide'))
+    if(await p.loadData()) throw Error('guide persisted plugin data')
+    signal('guided')
     app.secretStorage.setSecret('ink-lab', 'local-test')
     Object.assign(p.config, {
       url,
@@ -119,7 +148,7 @@ async function driver(app, folder, alias, url, key, nas) {
       if (!toggle.classList.contains('is-enabled'))
         throw Error('switch off ' + toggle.outerHTML)
       if (!nas && alias==='A') {
-        const nav=[...root.querySelectorAll('.ink-nav button')]
+        const nav=[...root.querySelectorAll('.ink-nav button[aria-pressed]')]
         const check=root.querySelector('.ink-check')
         const action=text=>[...root.querySelectorAll('.ink-settings-actions button')].find(b=>b.textContent===text)
         const pass=root.querySelector('input[type=password]')
@@ -459,12 +488,19 @@ DocumentRoot "${web}"
     await once(hubServer, 'listening')
     url = 'http://127.0.0.1:' + hubServer.address().port
   }
+  if(scopeTest)fs.mkdirSync(join(root,'scope-repo'))
   const ids = ['A', 'B', 'C']
   for (const id of ids) {
     const vault = join(root, id),
       plugins = join(vault, '.obsidian', 'plugins')
     for (const name of ['ink-relay', 'lab-driver'])
       fs.mkdirSync(join(plugins, name), { recursive: true })
+    if(scopeTest){
+      fs.mkdirSync(join(vault,'项目'))
+      if(id==='A')fs.writeFileSync(join(vault,'项目/记录.jsonl'),'{"x":1}\n')
+      fs.writeFileSync(join(vault,'.jsonl'),'hidden')
+      fs.writeFileSync(join(vault,'readme.md'),'hello')
+    }
     write(join(vault, '.obsidian/community-plugins.json'), [
       'ink-relay',
       'lab-driver',
@@ -477,6 +513,7 @@ DocumentRoot "${web}"
         ),
         join(plugins, 'ink-relay', name),
       )
+    if(useHub && id==='B')write(join(plugins,'ink-relay/data.json'),{alias:'older-vault',enabled:false})
     write(join(plugins, 'lab-driver/manifest.json'), {
       id: 'lab-driver',
       name: 'Lab',
@@ -489,7 +526,7 @@ DocumentRoot "${web}"
     fs.writeFileSync(
       join(plugins, 'lab-driver/main.js'),
       "module.exports=class extends require('obsidian').Plugin{onload(){this.app.workspace.onLayoutReady(()=>(" +
-        (useHub
+        (scopeTest ? require('./scope.cjs') : useHub
           ? require('./hub.cjs')
           : extra
             ? require('./extra.cjs')
@@ -558,7 +595,15 @@ DocumentRoot "${web}"
     )
   }
   const send = (k) => ids.forEach((id) => write(join(root, id, '.' + k), true))
+  if(scopeTest){
+    await gate('first-received')
+    send('change-jsonl')
+    await gate('scope')
+    for(const id of ids)console.log(id,fs.readFileSync(join(root,id,'.scope'),'utf8'))
+    return
+  }
   if (useHub) {
+    await gate('guide')
     await gate('joined')
     send('edit')
     await gate('complete')
@@ -594,6 +639,7 @@ DocumentRoot "${web}"
     await gate('complete')
     return
   }
+  await gate('guided')
   await gate('ready')
   offline = true
   send('type')

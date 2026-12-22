@@ -162,3 +162,48 @@
 .ink-check[data-state="ok"] { border-color: var(--text-success); }
 .ink-check[data-state="ok"] strong { color: var(--text-success); }
 .ink-settings [inert] {opacity: .65;}
+
+.ink-settings .ink-nav .ink-help {
+  margin-inline-start: auto;
+  color: var(--text-accent);
+}
+.ink-guide.modal { width: min(460px, 92vw); }
+.ink-guide progress { width: 100%; height: 6px; accent-color: var(--interactive-accent); }
+.ink-guide h2 { font-size: var(--font-ui-large); margin-block: 18px 8px; }
+.ink-guide p { line-height: 1.65; }
+.ink-guide-tip {
+  padding: 10px 14px;
+  background: var(--background-secondary);
+  color: var(--text-muted);
+  border-radius: var(--radius-m);
+  font-size: var(--font-ui-small);
+}
+.ink-guide .ink-actions { margin-top: 20px; }
+.ink-guide .ink-actions button:first-child { margin-inline-end: auto; }
+
+.ink-settings .setting-item,
+.ink-settings .setting-item-control,
+.ink-settings .ink-nav,
+.ink-settings-actions,
+.ink-modal .ink-nav {
+  align-items: center;
+}
+.ink-settings .setting-item-control > :is(input, select, textarea, .checkbox-container),
+.ink-settings .ink-nav button, .ink-settings-actions button, .ink-modal .ink-nav button {
+  margin-block: 0;
+  align-self: center;
+}
+.ink-settings .ink-nav button, .ink-settings-actions button, .ink-modal .ink-nav button,
+.ink-guide .ink-actions button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1.25;
+  padding-block: 0;
+  min-height: var(--input-height);
+}
+.ink-settings .setting-item-control textarea { resize: vertical; }
+.ink-settings .ink-scope-result:not(:empty) { padding: 10px 0; }
+.ink-settings .ink-scope-result input { width: 100%; margin-top: 8px; }
+.ink-settings .ink-scope-result pre { user-select: text; cursor: text; }
+.ink-settings .ink-page h4 { margin: 16px 0 6px; }

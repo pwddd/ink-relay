@@ -31,7 +31,7 @@ jobs:
           npm ci --no-audit --no-fund
           npm run package
           node tests/cli.cjs
-          node --import tsx --test tests/connection.test.ts tests/workspace.test.ts
+          node --import tsx --test tests/connection.test.ts tests/workspace.test.ts tests/scope.test.ts
       - name: Publish verified packages
         env:
           GH_TOKEN: ${{ github.token }}

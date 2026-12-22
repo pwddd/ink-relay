@@ -21,6 +21,8 @@ module.exports = async function channels(app, folder, alias, url, testKey, _exte
   const p = app.plugins.getPlugin('ink-relay')
   try {
     await wait(() => p?.status)
+    await wait(()=>document.querySelector('.ink-guide button'))
+    document.querySelector('.ink-guide button').click()
     const repo = storage || join(folder, '..', 'storage')
     app.setting.open()
     const tab = app.setting.openTabById('ink-relay')
@@ -55,6 +57,11 @@ module.exports = async function channels(app, folder, alias, url, testKey, _exte
     button(root,'Connection').click()
     set('Storage', 'folder', 'select')
     set('Absolute folder path', repo)
+    button(root,'Getting started').click()
+    const skip=()=>button(root.ownerDocument,'Skip')||button(document,'Skip')
+    await wait(skip)
+    skip().click()
+    if(item('Absolute folder path').querySelector('input').value!==repo)throw Error('draft lost')
     if (testKey) {
       item('Encrypt remote files and history')
         .querySelector('.checkbox-container')

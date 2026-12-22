@@ -1051,7 +1051,7 @@ export class Settings extends PluginSettingTab {
     const pages = [
       tr('连接', 'Connection'),
       tr('同步范围', 'Files'),
-      tr('数据保护', 'Protection'),
+      tr('备份与冲突', 'History & conflicts'),
       tr('协作与提醒', 'Collaboration'),
       tr('高级', 'Advanced'),
     ].map((title, i) => {
@@ -1068,6 +1068,11 @@ export class Settings extends PluginSettingTab {
       })
       root.scrollTop = 0
     }
+    const help = nav.createEl('button', {
+      cls: 'ink-help',
+      text: tr('使用帮助', 'Getting started'),
+    })
+    help.onclick = () => p.help(() => select(0), c.language)
     select(active)
     let el: HTMLElement = pages[0].panel
     const footer = wrapper.createDiv({ cls: 'ink-settings-footer' })
@@ -1454,87 +1459,213 @@ export class Settings extends PluginSettingTab {
     }
     intro(
       1,
-      '默认同步整个库。只想同步部分内容时，每行填一个路径，例如「工作/项目」。',
-      'By default the whole vault is included. To narrow it, enter one path per line, e.g. Work/Projects.',
+      '两个路径框留空时，库内符合条件的文件都参与同步。先选要同步的范围，再从中排除不需要的内容。排除优先。',
+      'Leave both lists blank for all eligible files. Include paths narrow the scope, then exclusions take priority.',
+    )
+    const scopePage = el
+    const scopeResult = el.createDiv({ cls: 'ink-scope-result' })
+    const clearScope = () => scopeResult.empty()
+    const pathList = (
+      field: 'include' | 'exclude',
+      title: string,
+      desc: string,
+      example: string,
+    ) => {
+      new Setting(el)
+        .setName(title)
+        .setDesc(desc)
+        .addTextArea((t) => {
+          t.inputEl.rows = 2
+          t.setPlaceholder(example)
+            .setValue(c[field] || '')
+            .onChange((v) => {
+              c[field] = v
+              clearScope()
+            })
+        })
+    }
+    pathList(
+      'include',
+      tr('只同步这些路径', 'Include paths'),
+      tr(
+        '每行一个库内文件或文件夹，留空表示全部。例如填「工作」，就只同步工作目录。',
+        'One vault-relative file or folder per line. Blank includes all. Enter Work to sync only that folder.',
+      ),
+      tr('工作', 'Work'),
+    )
+    pathList(
+      'exclude',
+      label('不同步这些文件或文件夹'),
+      tr(
+        '例如填「工作/草稿」，即使上面选了「工作」，草稿也不参与同步。不会删除已上传的版本。',
+        'Exclude Work/Drafts even when Work is included. Existing remote versions are kept.',
+      ),
+      tr('工作/草稿', 'Work/Drafts'),
+    )
+    info(
+      el,
+      tr(
+        '按完整路径匹配，不支持 *.jsonl 等通配符。文件夹包含全部子目录。隐藏文件、配置目录和恢复副本始终跳过。',
+        'Use exact paths, not wildcards. Folders include subfolders. Hidden files, configuration and recovery copies are skipped.',
+      ),
     )
     new Setting(el)
       .setName(label('同步附件'))
-      .setDesc(label('关闭后仅同步 Markdown 笔记。'))
+      .setDesc(
+        tr(
+          '开启后，图片、PDF、记录.jsonl 等非 Markdown 文件也参与同步，仍受路径和大小限制。关闭后只同步 .md。',
+          'Includes non-Markdown files such as images, PDFs and log.jsonl within path and size limits. Off syncs only .md files.',
+        ),
+      )
       .addToggle((t) =>
         t.setValue(!c.notesOnly).onChange((v) => {
           c.notesOnly = !v
+          lazyRow.settingEl.hidden = !v
+          clearScope()
         }),
       )
-    slider(label('单个文件大小上限'), 'maxMB', 1, 256, ' MiB')
-    new Setting(el)
-      .setName(label('不同步这些文件或文件夹'))
-      .setDesc(label('每行一个库内路径。不会删除已经上传的版本。'))
-      .addTextArea((t) =>
-        t.setValue(c.exclude).onChange((v) => {
-          c.exclude = v
-        }),
-      )
-    new Setting(el)
-      .setName(tr('只同步这些路径', 'Include paths'))
+    const lazyRow = new Setting(el)
+      .setName(tr('附件按需下载', 'Download attachments on demand'))
       .setDesc(
         tr(
-          '每行一个路径，留空表示全部。排除规则优先。',
-          'One per line. Blank includes all. Exclusions win.',
+          '只影响下载。本机新附件仍会上传，其他设备新增的附件暂不下载。需要时从命令面板运行「按需下载附件」。',
+          'Local attachments still upload. Fetch new remote attachments later from the command palette.',
         ),
       )
-      .addTextArea((t) =>
-        t.setValue(c.include || '').onChange((v) => {
-          c.include = v
+      .addToggle((t) =>
+        t.setValue(!!c.lazy).onChange((v) => {
+          c.lazy = v
         }),
       )
-    for (const [k, zh, en, desc, descEn] of [
-      [
-        'lazy',
-        '附件按需下载',
-        'Download attachments on demand',
-        '仅延迟尚未下载的附件。用命令「按需下载附件」取回。',
-        'Use the attachments command to retrieve new files.',
-      ],
-      [
-        'reviewEach',
-        '每次变更先预演',
-        'Review changes before sync',
-        '会暂停自动发布，确认后执行。',
-        'Wait for confirmation before applying changes.',
-      ],
-      [
-        'autoPrune',
-        '自动清理本机旧历史',
-        'Prune old local history',
-        '达到容量提醒后按每个路径保留最近设置的版本数。旧版将无法从本机找回。默认关闭。',
-        'At the archive warning level, permanently remove older local revisions beyond retention. Off by default.',
-      ],
-    ] as const)
-      new Setting(k === 'autoPrune' ? protection : el)
-        .setName(tr(zh, en))
-        .setDesc(tr(desc, descEn))
-        .addToggle((t) =>
-          t.setValue(!!c[k]).onChange((v) => {
-            c[k] = v
-          }),
-        )
-    const resultScope = el.createDiv()
-    button(el, tr('检查同步范围', 'Check scope'), () => {
-      resultScope.empty()
-      const report = coverage(p.app, c)
-      info(
-        resultScope,
-        report.included +
-          tr(' 个候选文件 · 跳过 ', ' candidates · skipped ') +
-          report.skipped.length,
-      )
-      if (report.skipped.length)
-        resultScope.createEl('pre', {
-          cls: 'ink-recovery-list',
-          text: report.skipped.join('\n'),
-        })
+    lazyRow.settingEl.hidden = !!c.notesOnly
+    slider(label('单个文件大小上限'), 'maxMB', 1, 256, ' MiB')
+    scopePage.addEventListener('input', (event) => {
+      if ((event.target as HTMLElement).matches('input[type=range]'))
+        clearScope()
     })
+    new Setting(el)
+      .setName(tr('每次变更先预演', 'Review changes before sync'))
+      .setDesc(
+        tr(
+          '只决定何时执行，不改变文件范围。开启后，每批变更都要到同步中心确认才会执行。关闭后，首次同步和异常变更仍需核对。',
+          'Controls when changes apply, not file selection. Approve each batch in Sync center. First sync and unusual changes still require review when off.',
+        ),
+      )
+      .addToggle((t) =>
+        t.setValue(!!c.reviewEach).onChange((v) => {
+          c.reviewEach = v
+        }),
+      )
+    new Setting(el)
+      .setName(tr('本机文件清单', 'Local file list'))
+      .setDesc(
+        tr(
+          '按当前填写的规则检查 Obsidian 已索引的文件。仅检查范围，不上传文件，也不代表已同步。',
+          'Check the current rules against files indexed by Obsidian. This does not upload or verify transfer status.',
+        ),
+      )
+      .addButton((b) =>
+        b.setButtonText(tr('检查同步范围', 'Check scope')).onClick(() => {
+          clearScope()
+          const { files, included, skipped } = coverage(p.app, c)
+          const reasons = {
+            config: tr('配置目录', 'Configuration folder'),
+            recovery: tr('恢复副本', 'Recovery copy'),
+            hidden: tr('隐藏文件或目录', 'Hidden file or folder'),
+            unsafe: tr('文件名或路径不受支持', 'Unsupported path'),
+            excluded: tr('命中排除规则', 'Excluded by rule'),
+            outside: tr('不在指定路径内', 'Outside included paths'),
+            notesOnly: tr('未开启同步附件', 'Attachments disabled'),
+            size:
+              tr('超过大小上限', 'Over size limit') + ' ' + c.maxMB + ' MiB',
+          }
+          const count = scopeResult.createEl('strong')
+          const search = scopeResult.createEl('input', {
+            type: 'search',
+            cls: 'ink-search',
+            placeholder: tr(
+              '搜索文件名、路径或扩展名，如 .jsonl',
+              'Filter by name, path or extension, e.g. .jsonl',
+            ),
+          })
+          const results = scopeResult.createEl('pre', {
+            cls: 'ink-recovery-list',
+          })
+          const more = button(scopeResult, tr('显示更多', 'Show more'), () => {
+            limit += 100
+            draw()
+          })
+          let limit = 100
+          const draw = () => {
+            const query = search.value.trim().normalize().toLowerCase()
+            const matches = query
+              ? files.filter((f) =>
+                  f.path.normalize().toLowerCase().includes(query),
+                )
+              : files
+            const n = query ? matches.filter((f) => !f.reason).length : included
+            count.setText(
+              (query ? tr('匹配结果 · ', 'Matches · ') : '') +
+                tr('纳入 ', 'Included ') +
+                n +
+                tr(' · 跳过 ', ' · Skipped ') +
+                (query ? matches.length - n : skipped.length),
+            )
+            results.setText(
+              matches.length
+                ? matches
+                    .slice(0, limit)
+                    .map((f) => {
+                      const size =
+                        f.size < 1048576
+                          ? Math.ceil(f.size / 1024) + ' KiB'
+                          : (f.size / 1048576).toFixed(2) + ' MiB'
+                      return (
+                        (f.reason
+                          ? tr('跳过 · ', 'Skipped · ') + reasons[f.reason]
+                          : tr('纳入', 'Included')) +
+                        '  ' +
+                        f.path +
+                        '  (' +
+                        size +
+                        ')'
+                      )
+                    })
+                    .join('\n')
+                : tr(
+                    '没有匹配的已索引文件。请核对路径和文件名。以点开头的文件或目录（如 .jsonl）会隐藏，记录.jsonl 则属于附件。',
+                    'No indexed match. Check the path. Dotfiles like .jsonl are hidden. log.jsonl is an attachment.',
+                  ),
+            )
+            more.hidden = matches.length <= limit
+          }
+          search.oninput = () => {
+            limit = 100
+            draw()
+          }
+          draw()
+          info(
+            scopeResult,
+            tr(
+              '附件已有同名文件时，远端更新会保留为副本，请在同步中心核对。',
+              'If an attachment already exists locally, review the remote copy in Sync center.',
+            ),
+          )
+          scopeResult.scrollIntoView({ block: 'nearest' })
+        }),
+      )
+    el.appendChild(scopeResult)
     el = protection
+    info(
+      el,
+      tr(
+        '这里决定误删后怎么找回、另一台设备能否跟着删除，以及两边都改动时如何保留版本。不会改变同步范围。',
+        'Choose how to restore files, handle deletions on other devices and protect concurrent edits. These options do not change the sync scope.',
+      ),
+    )
+    const section = (zh: string, en: string) =>
+      el.createEl('h4', { text: tr(zh, en) })
+    section('找回旧版本', 'Restore previous versions')
     slider(
       tr('本机历史空间上限', 'Local archive limit'),
       'historyMB',
@@ -1563,6 +1694,21 @@ export class Settings extends PluginSettingTab {
       .addButton((b) =>
         b.setButtonText(label('同步中心')).onClick(() => p.review()),
       )
+    slider(label('保留最近快照数'), 'retention', 1, 200, label(' 份'))
+    new Setting(el)
+      .setName(tr('自动清理本机旧历史', 'Prune old local history'))
+      .setDesc(
+        tr(
+          '默认关闭。达到容量提醒后，按上面的快照数为每个文件保留最近版本。清理后的旧版无法从本机恢复。',
+          'Off by default. At the storage warning, keep the specified number of recent versions per file. Older local copies cannot be recovered.',
+        ),
+      )
+      .addToggle((t) =>
+        t.setValue(!!c.autoPrune).onChange((v) => {
+          c.autoPrune = v
+        }),
+      )
+    section('删除和改名是否同步', 'Deletions and renames')
     toggle(
       label('智能删除与移动'),
       label(
@@ -1571,7 +1717,14 @@ export class Settings extends PluginSettingTab {
       'smart',
     )
     slider(label('移除保护期'), 'delayHours', 1, 168, label(' 小时'))
-    slider(label('保留最近快照数'), 'retention', 1, 200, label(' 份'))
+    section('两台设备同时修改', 'Concurrent edits')
+    info(
+      el,
+      tr(
+        '刚编辑完的笔记在保护时间内收到远端更新，会先保留两份供你核对。双方都修改时，超过这段时间也不会直接覆盖。',
+        'During this period, keep both versions if a remote change follows a local edit. Conflicting edits stay protected even after it ends.',
+      ),
+    )
     slider(label('本机编辑后的保护时间'), 'protection', 10, 120, label(' 秒'))
     toggle(
       label('自动合并独立段落'),

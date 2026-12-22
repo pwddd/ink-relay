@@ -1,3 +1,4 @@
+import { scopeMatcher } from './health'
 import { plainNote } from './safety'
 import { setTimeout as expire } from 'node:timers'
 import type { App, FileSystemAdapter, MarkdownView } from 'obsidian'
@@ -37,21 +38,28 @@ export class Disk implements Local {
     this.incoming.delete(p)
     return false
   }
+  private scope: ReturnType<typeof scopeMatcher>
   private root: string
   private stateFile: string
   constructor(
     private app: App,
     dir: string,
     identity: string,
-    private exclusions: string[],
+    exclusions: string[],
     private active: () => boolean,
     public recent: (p: string) => boolean = () => false,
     private typing: (p: string) => boolean = () => false,
     private maxBytes = limit,
-    private notesOnly = false,
-    private includes: string[] = [],
+    notesOnly = false,
+    includes: string[] = [],
     public lazy = false,
   ) {
+    this.scope = scopeMatcher(
+      app.vault.configDir,
+      includes,
+      exclusions,
+      notesOnly,
+    )
     this.root = (app.vault.adapter as FileSystemAdapter).getBasePath()
     this.stateFile = join(this.root, dir, 'state-' + hash(identity) + '.json')
   }
@@ -218,19 +226,7 @@ export class Disk implements Local {
     if (!this.active()) throw Error('同步已暂停')
   }
   allowed(p: string) {
-    return (
-      safe(p) &&
-      (!this.app.vault.configDir ||
-        !key(p).startsWith(key(this.app.vault.configDir) + '/')) &&
-      (!this.includes.length ||
-        this.includes.some(
-          (x) => key(p) === key(x) || key(p).startsWith(key(x) + '/'),
-        )) &&
-      (!this.notesOnly || /\.md$/i.test(p)) &&
-      !this.exclusions.some(
-        (x) => key(p) === key(x) || key(p).startsWith(key(x) + '/'),
-      )
-    )
+    return !this.scope(p)
   }
   size(path: string) {
     return this.app.vault.getFileByPath(path)?.stat?.size ?? 0
