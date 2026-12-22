@@ -260,3 +260,20 @@ test('preference changed between comparison and confirmation survives, including
   assert.equal(await b.read(appearance), edit)
   assert.equal(b.engine.history.length, 1)
 })
+test('stalled read-only metadata lookup during discovery retries without losing selected files', async (t) => {
+  const device = await lab(t),
+    a = await device('A', all)
+  await a.write(hotkeys, '{}')
+  const stat = fs.stat
+  let stalled = false
+  t.mock.method(fs, 'stat', (path: string, ...args: []) => {
+    if (path === a.root && !stalled) {
+      stalled = true
+      return new Promise(() => {})
+    }
+    return stat(path, ...args)
+  })
+  await a.disk.refreshExtras()
+  assert(stalled)
+  assert.deepEqual(a.disk.list(), [hotkeys])
+})

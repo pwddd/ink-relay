@@ -1,3 +1,4 @@
+import { metadata } from './channels'
 import { promises as fs } from 'node:fs'
 import { join } from 'node:path'
 import { copies, key, safe, syncPath, preference } from './dav'
@@ -49,14 +50,14 @@ export async function discover(
 ) {
   const files: ExtraFile[] = []
   if (!hasExtras(o)) return files
-  const dev = (await fs.stat(root)).dev
+  const dev = (await metadata(() => fs.stat(root))).dev
   const omit = excludes
     .map((x) => key(x.trim().replace(/\/+$/, '')))
     .filter(Boolean)
   const excluded = (p: string) =>
     omit.some((x) => key(p) === x || key(p).startsWith(x + '/'))
   const stat = async (p: string) =>
-    fs.lstat(join(root, p)).catch((e) => {
+    metadata(() => fs.lstat(join(root, p))).catch((e) => {
       if (e.code !== 'ENOENT') throw e
       return undefined
     })
@@ -82,12 +83,12 @@ export async function discover(
   while (queue.length) {
     if (!active()) throw Error('同步已暂停')
     const parent = queue.pop()!
-    const entries = await fs
-      .readdir(join(root, parent), { withFileTypes: true })
-      .catch((e) => {
-        if (e.code !== 'ENOENT') throw e
-        return []
-      })
+    const entries = await metadata(() =>
+      fs.readdir(join(root, parent), { withFileTypes: true }),
+    ).catch((e) => {
+      if (e.code !== 'ENOENT') throw e
+      return []
+    })
     for (const entry of entries) {
       const p = parent ? parent + '/' + entry.name : entry.name
       if (
