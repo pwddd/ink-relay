@@ -1,0 +1,34 @@
+#!/usr/bin/expect -f
+log_user 0
+set timeout 20
+gets stdin pwd
+set host [lindex $argv 0]
+set user [lindex $argv 1]
+set dest [lindex $argv 2]
+spawn /usr/bin/smbutil view -f //$user@$host
+expect {
+    "*assword*:" {send -- "$pwd\r"}
+    timeout {exit 10}
+    eof {exit 11}
+}
+expect {
+  eof {set data $expect_out(buffer)}
+  timeout {exit 12}
+}
+set code [lindex [wait] 3]
+if {$code != 0} {exit 13}
+if {![regexp -line -nocase {^ *(home|personal|个人文件夹|personal_folder|obs_lab[0-9a-f]+)[ \t]+Disk} $data all share]} {
+  puts "No uniquely identified personal SMB share"
+  exit 14
+}
+puts "personal share confirmed"
+spawn /sbin/mount_smbfs -s -o nobrowse,nodev,nosuid,noexec //$user@$host/$share $dest
+expect {
+  "*assword*:" {send -- "$pwd\r"}
+  timeout {exit 15}
+  eof {exit 16}
+}
+expect {
+  eof {exit [lindex [wait] 3]}
+  timeout {exit 17}
+}

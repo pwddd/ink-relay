@@ -1,0 +1,40 @@
+{
+  "name": "ink-relay",
+  "version": "0.0.1",
+  "description": "换一台设备，接着写。通过 WebDAV、S3 或共享文件夹同步笔记，比较冲突并离线恢复本机历史。",
+  "main": "main.js",
+  "scripts": {
+    "test": "tsx --test tests/*.test.ts",
+    "build": "tsc --noEmit && esbuild src/main.ts --bundle --platform=node --target=es2022 --external:obsidian --outfile=main.js",
+    "package": "npm run build && mkdir -p dist/ink-relay && cp main.js manifest.json styles.css THIRD_PARTY_NOTICES.txt dist/ink-relay/ && cd dist && zip -q ink-relay.zip ink-relay/main.js ink-relay/manifest.json ink-relay/styles.css ink-relay/THIRD_PARTY_NOTICES.txt && cd .. && node tests/pack-extra.cjs",
+    "test:desktop": "npm run package && node tests/desktop.cjs && node tests/desktop.cjs --channels",
+    "test:local": "npm test && npm run test:desktop",
+    "test:encrypted": "npm run package && node tests/desktop.cjs --channels --encrypted",
+    "test:hub": "npm run package && node tests/desktop.cjs --hub"
+  },
+  "keywords": [],
+  "author": "pwddd",
+  "license": "ISC",
+  "devDependencies": {
+    "@types/aws4": "^1.11.6",
+    "@types/jsdom": "^21.1.7",
+    "@types/node": "^22.20.8",
+    "esbuild": "^0.28.2",
+    "jsdom": "^26.1.0",
+    "obsidian": "^1.16.0",
+    "obsidian-launcher": "^3.5.0",
+    "prettier": "^3.10.3",
+    "tsx": "^4.23.16",
+    "typescript": "^5.9.3"
+  },
+  "dependencies": {
+    "@xmldom/xmldom": "^0.9.12",
+    "aws4": "^1.13.2",
+    "diff": "^8.0.4",
+    "yjs": "13.6.33"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/pwddd/ink-relay.git"
+  }
+}

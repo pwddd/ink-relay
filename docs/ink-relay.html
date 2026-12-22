@@ -1,0 +1,35 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>续墨 · 同步提示交互稿</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f2f1ed;color:#29292e;font:15px/1.7 system-ui,"PingFang SC",sans-serif}main{width:min(1050px,94%);margin:5vh auto}header,nav,footer,.line{display:flex;align-items:center;gap:10px;flex-wrap:wrap}header{justify-content:space-between;margin-bottom:18px}b.logo{background:#443964;color:white;border-radius:10px;padding:7px 11px;margin-right:10px}header strong{font-size:21px}small,aside,p.help{color:#666473;font-size:13px}button{font:inherit;font-size:14px;cursor:pointer;background:none;color:inherit;border:1px solid transparent;padding:6px 13px;border-radius:7px}button:hover{background:#ece9f5}button[aria-pressed=true],.primary{background:#554583;color:white}.primary:hover{background:#413369}nav{margin:14px 0;gap:3px}.frame{border:1px solid #dad9de;border-radius:13px;overflow:hidden;box-shadow:0 12px 34px #392e5210;background:white}.tabs,footer{background:#f7f7f9;padding:8px 15px;color:#716e7b;font-size:13px}.tabs{border-bottom:1px solid #ebeaef}.tabs span{background:white;border:1px solid #e7e6ed;border-radius:6px;padding:5px 15px;margin-right:18px}article{margin:36px auto;width:min(650px,88%);min-height:315px}h1{font-size:29px;line-height:1.35}article p{font-size:17px;line-height:2;outline-color:#c4b9dc}#bar{padding:8px 12px;background:#fff6df;border-radius:8px;color:#774515;font-size:14px;display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}#bar button,.border{background:white;border-color:#ddd9e2}#bar button:hover,.border:hover{background:#f4f1fb}footer{justify-content:flex-end;border-top:1px solid #ebeaef;padding:3px 14px}#status{font-size:13px;color:#51447b;font-weight:500}#status.warn{color:#92510d}aside{padding:14px 0}dialog{border:1px solid #e1dfe5;padding:24px;border-radius:14px;width:min(650px,94%);color:inherit}dialog::backdrop{background:#23203855}h2{font-size:20px;margin:0 0 10px}.grid{display:grid;grid-template-columns:repeat(2,1fr);gap:12px;margin:16px 0}.grid div{border:1px solid #dfdce8;border-radius:9px;padding:14px}.grid p{white-space:pre-wrap}mark{background:#efe9ff;color:#463368;padding:2px 4px}.line{justify-content:flex-end;margin-top:16px}[hidden]{display:none!important}summary{cursor:pointer}#why{font-size:14px} @media(max-width:580px){.grid{grid-template-columns:1fr}.tabs span{margin:0}.tabs{font-size:12px}article{margin:20px auto}main{margin:20px auto}}
+</style><main><header><strong><b class="logo">续</b>续墨 <small>InkRelay　 /　交互提案</small></strong><small>仅演示 · 不连接 NAS，不保存输入</small></header>
+<nav id="scenes" aria-label="选择同步情景"></nav>
+<section class="frame"><div class="tabs"><span>✎　周末徒步计划</span> 生活　 /　 旅行</div>
+<article><h1>周末徒步计划</h1><div id="bar" hidden role="status"><span id="msg"></span><button id="compare">查看差异</button><button id="later">稍后</button></div>
+<p contenteditable="true" id="draft" spellcheck="false">周六早上八点在北门集合，沿着湖边走到观景台。</p>
+<p>随身带水、雨衣和一双备用袜子。回程如果还有时间，可以绕到书店坐一会儿。</p>
+</article>
+<footer><span>Markdown</span>·<button id="status" aria-live="polite"></button></footer></section>
+<aside><b>设计说明　</b><span id="why"></span><br>点击底部状态查看详情。第一段可以试写，切换场景会重置示例。</aside>
+<dialog id="panel" aria-labelledby="heading"><h2 id="heading"></h2><div id="body"></div><div class="line" id="actions"></div></dialog></main>
+<script>
+const $=id=>document.getElementById(id),local=$('draft').textContent,other=local.replace('八点','九点'),panel=$('panel')
+const scenarios=[
+['日常写作','✓ 已同步','本机保存的内容已传到服务器。','正常同步不弹通知。短于 1 秒的传输不显示进度，减少闪动。'],
+['另一端输入','办公电脑正在编辑','办公电脑也在编辑这篇笔记。你可以继续写，稍后再比较两边的修改。','只有对方输入时，状态栏轻提示。试着编辑第一段，体验两端同时输入。'],
+['两个版本','有 1 篇待确认','这篇笔记有两个版本，都已保留。','当前笔记只出现一条页内提示。选“稍后”可继续写，底部入口保留。'],
+['短暂断网','等待联网','最近一次同步没有完成。连接恢复后会自动重试。','短暂掉线只更新状态栏，重连成功后安静恢复。'],
+['本机移除','✓ 已检查','另有 1 篇笔记已从本机移除，服务器仍保留副本。','已移除的笔记单独归档，不计入冲突。服务器有新修改时再提醒。'],
+['同步受阻','同步已暂停','服务器上的版本记录发生了变化。为保护笔记，已暂停同步。','需要人处理的问题持续可见，只提示一次，技术细节按需展开。']]
+let state=0,hidden=false
+function bar(text,compare=false){$('msg').textContent=text;$('compare').hidden=!compare;$('bar').hidden=false}
+function show(i){state=i;hidden=false;$('draft').textContent=local;$('bar').hidden=true;$('status').textContent=scenarios[i][1];$('why').textContent=scenarios[i][3];$('status').classList.toggle('warn',i===2||i===5);[...$('scenes').children].forEach((b,k)=>b.setAttribute('aria-pressed',k===i));if(i===2)bar(scenarios[i][2],true);if(i===5)bar(scenarios[i][2])}
+function button(name,fn,primary=false){const b=document.createElement('button');b.textContent=name;b.className=primary?'primary':'border';b.onclick=fn;$('actions').append(b)}
+function openDialog(title,html){$('heading').textContent=title;$('body').innerHTML=html;$('actions').replaceChildren();if(!panel.open)panel.showModal()}
+function review(){if(state!==2){openDialog('续墨 · 同步详情','<p>'+scenarios[state][2]+'</p>'+(state===5?'<p>请先检查是否更换了同步目录或恢复过备份。核对前可以继续在本机写作。</p><details><summary>技术详情</summary>远端索引与上次记录不一致。未写入新版本。</details>':''));button('关闭',()=>panel.close());return}
+openDialog('周末徒步计划 · 比较版本','<p class="help">两边的第一段不同。选择前可以继续编辑，原有版本会保留。</p><div class="grid"><div><b>这台电脑</b><p id="mine"></p></div><div><b>服务器上的版本</b><p>周六早上<mark>九点</mark>在北门集合，沿着湖边走到观景台。</p></div></div>');$('mine').textContent=$('draft').textContent;if($('mine').textContent===local)$('mine').innerHTML=local.replace('八点','<mark>八点</mark>');button('稍后处理',later);button('保留两份',()=>confirmChoice(0));button('用这台电脑的版本',()=>confirmChoice(1));button('用服务器上的版本',()=>confirmChoice(2))}
+function later(){panel.close();hidden=true;$('bar').hidden=true}
+function confirmChoice(k){const names=['另存一份','同步这台电脑的版本','更新这台电脑的笔记'];openDialog(names[k]+'？','<p>'+['服务器版本将另存为新笔记。这台电脑的版本将同步到原路径。','其他设备下次同步时可能更新这篇笔记。服务器上的旧版仍可从历史记录中找回。','先为本机内容保留副本，再用服务器上的版本更新当前笔记。'][k]+'</p><small>这是交互演示，不会写入文件。</small>');button('返回比较',review);button(names[k],()=>{const v=$('draft').textContent;panel.close();show(0);$('draft').textContent=k===2?other:v;$('why').textContent='已演示“'+names[k]+'”。未实际写入文件。'},true)}
+scenarios.forEach(([name],i)=>{const b=document.createElement('button');b.textContent=name;b.onclick=()=>show(i);$('scenes').append(b)})
+$('draft').oninput=()=>{if(state===1&&!hidden)bar('办公电脑也在修改这篇笔记。你可以继续写。');if(state===0)$('status').textContent='等待同步'}
+$('status').onclick=review;$('compare').onclick=review;$('later').onclick=later;show(0)
+</script></html>

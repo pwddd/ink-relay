@@ -1,0 +1,122 @@
+.ink-status {
+  cursor: pointer;
+  white-space: nowrap;
+}
+.ink-status:empty {
+  display: none;
+}
+.ink-warning {
+  color: var(--text-warning);
+}
+.ink-hint,
+.ink-actions,
+.ink-nav,
+.ink-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ink-hint {
+  background: var(--background-secondary);
+  border-inline-start: 3px solid var(--interactive-accent);
+  font-size: var(--font-ui-small);
+  padding: 6px 12px;
+  flex: none;
+}
+.ink-hint span,
+.ink-row > div:first-child {
+  flex: 1 1 180px;
+  overflow-wrap: anywhere;
+}
+.ink-modal.modal {
+  width: min(840px, 94vw);
+  max-height: 89vh;
+}
+.ink-row {
+  padding: 12px 0;
+  border-bottom: 1px solid var(--background-modifier-border);
+  justify-content: space-between;
+}
+.ink-note {
+  font-size: var(--font-ui-small);
+  color: var(--text-muted);
+  margin: 5px 0;
+  line-height: 1.55;
+}
+.ink-nav {
+  margin: 12px 0;
+  gap: 4px;
+}
+.ink-modal button[aria-pressed='true'] {
+  color: var(--text-on-accent);
+  background: var(--interactive-accent);
+}
+.ink-nav button {
+  box-shadow: none;
+  background: transparent;
+  font-size: var(--font-ui-small);
+}
+.ink-modal input.ink-search {
+  width: 100%;
+  margin-bottom: 10px;
+}
+.ink-modal details {
+  margin-block: 8px;
+  cursor: pointer;
+}
+.ink-modal pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 45vh;
+  overflow: auto;
+  font-family: var(--font-text);
+  font-size: var(--font-text-size);
+  cursor: text;
+  user-select: text;
+}
+.ink-columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+  overflow-wrap: anywhere;
+}
+.ink-columns pre,
+.ink-preview pre {
+  background: var(--background-secondary);
+  padding: 12px;
+  border-radius: 8px;
+  margin: 0;
+}
+.ink-columns mark {
+  background: var(--text-highlight-bg);
+  color: var(--text-normal);
+}
+.ink-comparison .ink-actions {
+  justify-content: center;
+  margin: 8px 0 18px;
+}
+.ink-footer {
+  position: sticky;
+  bottom: 0;
+  background: var(--background-primary);
+  padding: 12px 0;
+  margin-top: 14px;
+  justify-content: flex-end;
+  border-top: 1px solid var(--background-modifier-border);
+}
+.ink-modal .ink-actions input {
+  max-width: 140px;
+}
+.ink-recovery-list {
+  max-height: 32vh;
+  overflow: auto;
+  padding: var(--size-4-3);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: var(--font-ui-small);
+  background: var(--background-secondary);
+  border-radius: var(--radius-m);
+}
+.ink-draft { display:block; width:100%; min-height:42vh; resize:vertical; font:inherit; line-height:1.65; padding:var(--size-4-3); }

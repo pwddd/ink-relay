@@ -1,0 +1,45 @@
+name: Publish InkRelay
+on:
+  push:
+    tags: ['[0-9]+.[0-9]+.[0-9]+']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  release:
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check version and build
+        run: |
+          node <<'JS'
+          const assert = require('node:assert/strict')
+          const m = require('./manifest.json')
+          assert.match(m.version, /^\d+\.\d+\.\d+$/)
+          assert.equal(process.env.GITHUB_REF_NAME, m.version)
+          assert.equal(require('./package.json').version, m.version)
+          assert.equal(require('./package-lock.json').packages[''].version, m.version)
+          assert.equal(require('./versions.json')[m.version], m.minAppVersion)
+          JS
+          npm ci --no-audit --no-fund
+          npm run package
+          node tests/cli.cjs
+          node --import tsx --test tests/workspace.test.ts
+      - name: Publish verified packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v="$GITHUB_REF_NAME"
+          files=(main.js manifest.json styles.css THIRD_PARTY_NOTICES.txt "dist/ink-relay-$v.zip" "dist/ink-relay-mobile-$v.zip" "dist/ink-relay-server-$v.zip")
+          for file in dist/*-"$v".zip; do unzip -tq "$file"; done
+          for file in "${files[@]}"; do
+            (cd "$(dirname "$file")" && sha256sum "$(basename "$file")")
+          done > SHA256SUMS
+          gh release create "$v" --verify-tag --title "续墨 · InkRelay $v" --notes-file RELEASE.md "${files[@]}" SHA256SUMS
