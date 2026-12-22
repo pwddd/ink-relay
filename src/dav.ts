@@ -155,7 +155,9 @@ export class Dav implements StorageBackend {
       this.url.protocol === 'http:' &&
       httpGrant !== JSON.stringify([url, user])
     )
-      throw Error('HTTP 未授权，请使用 HTTPS 或在高级设置中确认明文传输风险。')
+      throw Error(
+        'HTTP 未授权，请使用 HTTPS 或在「连接」页中确认明文传输风险。',
+      )
     this.url.pathname = this.url.pathname.replace(/\/*$/, '/') + 'safe-sync-v1/'
     if (transport?.region)
       this.signing = { accessKeyId: user, secretAccessKey: password }
@@ -311,15 +313,22 @@ export class Dav implements StorageBackend {
     this.expect(r.status, ...statuses[method])
     return r
   }
-  async test() {
+  async test(progress?: (step: 'access' | 'write' | 'history') => void) {
+    progress?.('access')
     if (!this.transport) {
       const response = await this.request('PROPFIND', '../', { Depth: '0' })
       this.expect(response.status, 207)
     }
+    progress?.('write')
     await this.prepare()
+    progress?.('history')
     const head = await this.request('GET', 'index.json')
     this.expect(head.status, 200, 404)
-    if (head.status === 200) parse(head.data)
+    if (head.status === 200) {
+      const header = this.journal.header(head.data)
+      this.strong(head.tag)
+      if (header.format === undefined) heads(header)
+    }
   }
   private expect(status: number, ...allowed: number[]) {
     if (!allowed.includes(status))
@@ -335,7 +344,8 @@ export class Dav implements StorageBackend {
   }
   // Only probe an isolated resource. Never test preconditions on user data.
   private async prepare() {
-    // UGREEN briefly locks the shared namespace during concurrent starts.
+    this.checked = false
+    // Some WebDAV servers briefly lock the shared namespace during concurrent starts.
     // Retry only a definitive Locked on the container, never the publish lock.
     let root = await this.request('MKCOL', '')
     for (let i = 0; root.status === 423 && !this.transport && i < 4; i++) {
@@ -364,26 +374,43 @@ export class Dav implements StorageBackend {
       throw Error('服务器不支持独占创建同步锁 ' + attempts.map((r) => r.status))
     const create = { 'If-None-Match': '*' }
     this.expect((await put(create, 'a')).status, 201, 200, 204)
+    let passed = false
     try {
-      const tag = this.strong((await this.request('GET', name)).tag)
+      const initial = await this.request('GET', name)
+      this.expect(initial.status, 200)
+      const tag = this.strong(initial.tag)
       if (this.directoryLockMode) {
         this.expect((await put({}, 'd')).status, 200, 201, 204)
         const next = await this.request('GET', name)
+        this.expect(next.status, 200)
         if (this.strong(next.tag) === tag || next.data.toString() !== 'd')
           throw Error('服务器快速更新检查失败')
-        this.checked = true
+        passed = true
         return
       }
-      this.expect((await put(create, 'b')).status, 412)
-      this.expect((await put({ 'If-Match': '"wrong"' }, 'c')).status, 412)
+      const rejected = (status: number) => {
+        if (status >= 200 && status < 300)
+          throw Error('服务器忽略条件写入，无法防止覆盖')
+        this.expect(status, 412)
+      }
+      rejected((await put(create, 'b')).status)
+      rejected((await put({ 'If-Match': '"wrong"' }, 'c')).status)
       this.expect((await put({ 'If-Match': tag }, 'd')).status, 200, 204)
       const next = await this.request('GET', name)
+      this.expect(next.status, 200)
       if (this.strong(next.tag) === tag || next.data.toString() !== 'd')
         throw Error('服务器 ETag 无法区分同长度快速更新')
-      this.expect((await put({ 'If-Match': tag }, 'e')).status, 412)
-      this.checked = true
+      rejected((await put({ 'If-Match': tag }, 'e')).status)
+      passed = true
     } finally {
-      await this.request('DELETE', name).catch(() => {})
+      const cleanup = await this.request('DELETE', name).catch(() => undefined)
+      if (passed) {
+        if (!cleanup || ![200, 204].includes(cleanup.status))
+          throw Error(
+            '无法清理测试文件' + (cleanup ? ' HTTP ' + cleanup.status : ''),
+          )
+        this.checked = true
+      }
     }
   }
   async read(known: boolean) {

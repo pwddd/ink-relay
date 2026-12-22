@@ -1,3 +1,4 @@
+import { connectionHelp, type CheckStep } from './connection'
 import { WorkspaceHub } from './companion'
 import { rebuild } from './rebuild'
 import { storedKeys, generateKey, persistCredentials } from './privacy'
@@ -1021,15 +1022,88 @@ export class Settings extends PluginSettingTab {
   constructor(private p: InkRelay) {
     super(p.app, p)
   }
+  private revision = 0
+  hide() {
+    this.revision++
+  }
   display() {
     this.form(structuredClone(this.p.config))
   }
-  private form(c: Config) {
+  private form(
+    c: Config,
+    active = 0,
+    draft = {
+      password: '',
+      recovery: '',
+      session: '',
+      confirmed: false,
+      removeToken: false,
+    },
+  ) {
     const p = this.p,
-      el = this.containerEl
+      root = this.containerEl,
+      revision = ++this.revision
+    const label = (text: string) => translate(c.language, text)
+    const tr = (zh: string, en: string) => (c.language === 'en' ? en : zh)
+    root.empty()
+    const wrapper = root.createDiv({ cls: 'ink-settings' })
+    const nav = wrapper.createDiv({ cls: 'ink-nav' })
+    const pages = [
+      tr('连接', 'Connection'),
+      tr('同步范围', 'Files'),
+      tr('数据保护', 'Protection'),
+      tr('协作与提醒', 'Collaboration'),
+      tr('高级', 'Advanced'),
+    ].map((title, i) => {
+      const tab = nav.createEl('button', { text: title })
+      tab.onclick = () => select(i)
+      const panel = wrapper.createDiv({ cls: 'ink-page' })
+      return { tab, panel }
+    })
+    const select = (index: number) => {
+      active = index
+      pages.forEach(({ tab, panel }, i) => {
+        panel.hidden = i !== index
+        tab.setAttribute('aria-pressed', String(i === index))
+      })
+      root.scrollTop = 0
+    }
+    select(active)
+    let el: HTMLElement = pages[0].panel
+    const footer = wrapper.createDiv({ cls: 'ink-settings-footer' })
+    const result = footer.createDiv({ cls: 'ink-check' })
+    result.setAttribute('aria-live', 'polite')
+    result.hidden = true
+    const resetResult = () => {
+      result.hidden = true
+      result.empty()
+    }
+    for (const event of ['input', 'change', 'click'])
+      wrapper.addEventListener(
+        event,
+        (e) => {
+          if (
+            (e.target as HTMLElement).closest('.ink-page') &&
+            (event !== 'click' ||
+              (e.target as HTMLElement).closest('.checkbox-container,button'))
+          )
+            resetResult()
+        },
+        true,
+      )
+    const { panel: protection } = pages[2]
+    const intro = (page: number, zh: string, en: string) => {
+      el = pages[page].panel
+      info(el, tr(zh, en))
+    }
+    let { password, recovery, session, confirmed, removeToken } = draft
+    intro(
+      0,
+      '填写同步位置，测试通过后点「保存并开启」。首次同步前可以核对变更。',
+      'Choose storage, test the connection, then save. Review changes before your first sync.',
+    )
     let compatibility: import('obsidian').ToggleComponent | undefined
-    el.empty()
-    const heading = (name: string) => new Setting(el).setName(name).setHeading()
+    const presenceRows: HTMLElement[] = []
     const toggle = (
       name: string,
       desc: string,
@@ -1046,6 +1120,11 @@ export class Settings extends PluginSettingTab {
         .setDesc(desc)
         .addToggle((t) => {
           if (key === 'directoryLockMode') compatibility = t
+          if (key === 'presence' || key === 'lines') {
+            const row = t.toggleEl.closest<HTMLElement>('.setting-item')!
+            row.hidden = !!c.encrypted
+            presenceRows.push(row)
+          }
           t.setValue(c[key]).onChange((v) => {
             c[key] = v
           })
@@ -1082,18 +1161,23 @@ export class Settings extends PluginSettingTab {
       c.httpGrant = ''
       refreshHTTP()
     }
-    const label = (text: string) => translate(c.language, text)
-    const tr = (zh: string, en: string) => (c.language === 'en' ? en : zh)
-    new Setting(el).setName('语言 · Language').addDropdown((t) =>
-      t
-        .addOptions({ zh: '简体中文', en: 'English' })
-        .setValue(c.language)
-        .onChange((v) => {
-          c.language = v === 'en' ? 'en' : 'zh'
-          this.form(c)
-        }),
-    )
-    heading(tr('1 · 选择存储服务', '1 · Choose storage'))
+    const language = () => {
+      new Setting(el).setName('语言 · Language').addDropdown((t) =>
+        t
+          .addOptions({ zh: '简体中文', en: 'English' })
+          .setValue(c.language)
+          .onChange((v) => {
+            c.language = v === 'en' ? 'en' : 'zh'
+            this.form(c, active, {
+              password,
+              recovery,
+              session,
+              confirmed,
+              removeToken,
+            })
+          }),
+      )
+    }
     new Setting(el).setName(tr('存储方式', 'Storage')).addDropdown((t) =>
       t
         .addOptions({
@@ -1132,43 +1216,7 @@ export class Settings extends PluginSettingTab {
           ),
         ),
       )
-    if (c.channel === 'webdav') {
-      new Setting(el)
-        .setName(tr('服务模板', 'Provider preset'))
-        .setDesc(
-          tr(
-            '模板只调整兼容策略与填写提示，仍需使用服务商提供的完整地址。',
-            'Presets adjust compatibility and hints. Enter the exact URL from your provider.',
-          ),
-        )
-        .addDropdown((t) =>
-          t
-            .addOptions({
-              normal: 'WebDAV',
-              nas: 'UGREEN',
-              syn: 'Synology',
-              next: 'Nextcloud',
-              nut: 'Nutstore',
-            })
-            .setValue(c.directoryLockMode ? 'nas' : 'normal')
-            .onChange((v) => {
-              c.directoryLockMode = v === 'nas'
-              compatibility?.setValue(c.directoryLockMode)
-              hint.setText(
-                (
-                  {
-                    nas: 'https://nas.example.com:PORT/folder/',
-                    syn: 'https://nas.example.com:5006/share/folder/',
-                    next: 'https://cloud.example.com/remote.php/dav/files/USER/folder/',
-                    nut: 'https://dav.jianguoyun.com/dav/folder/',
-                    normal: 'https://…/folder/',
-                  } as Record<string, string>
-                )[v],
-              )
-            }),
-        )
-    }
-    const hint = info(
+    info(
       el,
       folder
         ? tr(
@@ -1181,18 +1229,10 @@ export class Settings extends PluginSettingTab {
               'Use an HTTPS URL with bucket and optional ASCII prefix. Conditional writes are required.',
             )
           : tr(
-              '请使用独立的 HTTPS 目录。服务器可读取笔记和路径，请仅连接可信服务。',
-              'Use a dedicated HTTPS directory. The server can read your files and paths.',
+              '先在服务器上建一个专用文件夹。填写它的 WebDAV 地址，例如 https://dav.example.com/notes/。',
+              'Create a dedicated folder first. Enter its WebDAV URL, e.g. https://dav.example.com/notes/.',
             ),
     )
-    info(
-      el,
-      tr(
-        '默认明文存储。加密仅适用于新的专用目录，在线状态会自动关闭。本机历史仍是明文。',
-        'Encryption requires a fresh destination and disables presence. Local history stays in plaintext.',
-      ),
-    )
-    heading(tr('2 · 连接并验证', '2 · Connect and verify'))
     if (s3)
       new Setting(el).setName(tr('区域', 'Region')).addText((t) =>
         t.setValue(c.region).onChange((v) => {
@@ -1214,6 +1254,10 @@ export class Settings extends PluginSettingTab {
           )
           .setValue(c.url)
           .onChange((v) => {
+            if (c.url !== v.trim() && c.channel === 'webdav') {
+              c.directoryLockMode = false
+              compatibility?.setValue(false)
+            }
             c.url = v.trim()
             resetHTTP()
           }),
@@ -1227,7 +1271,6 @@ export class Settings extends PluginSettingTab {
             resetHTTP()
           }),
         )
-    let password = ''
     if (!folder)
       new Setting(el)
         .setName(
@@ -1240,7 +1283,7 @@ export class Settings extends PluginSettingTab {
         )
         .addText((t) => {
           t.inputEl.type = 'password'
-          t.onChange((v) => {
+          t.setValue(password).onChange((v) => {
             password = v
           })
         })
@@ -1253,14 +1296,12 @@ export class Settings extends PluginSettingTab {
           c.user === p.config.user &&
           c.secret &&
           p.app.secretStorage.getSecret(c.secret))
-      if (!c.url || !c.user || !value) throw Error('请填写地址、账号和密码')
+      if (!c.url) throw Error('缺少目录地址')
+      if (!c.user) throw Error('缺少账号')
+      if (!value) throw Error('缺少密码')
       return value
     }
 
-    let recovery = '',
-      session = '',
-      confirmed = false,
-      removeToken = false
     if (s3) {
       new Setting(el)
         .setName(tr('存储桶名已包含在主机名中', 'Virtual-hosted bucket URL'))
@@ -1271,14 +1312,14 @@ export class Settings extends PluginSettingTab {
         )
       new Setting(el).setName('Session token').addText((t) => {
         t.inputEl.type = 'password'
-        t.onChange((v) => {
+        t.setValue(session).onChange((v) => {
           session = v.trim()
         })
       })
       new Setting(el)
         .setName(tr('移除临时令牌', 'Remove session token'))
         .addToggle((t) =>
-          t.onChange((v) => {
+          t.setValue(removeToken).onChange((v) => {
             removeToken = v
           }),
         )
@@ -1287,14 +1328,16 @@ export class Settings extends PluginSettingTab {
       .setName(tr('加密远端笔记与历史', 'Encrypt remote files and history'))
       .setDesc(
         tr(
-          '所有设备使用同一把密钥。丢失后无法重置。',
-          'Use the same key on each device. Lost keys cannot be reset.',
+          '默认不加密。仅在新目录开启，各端共用密钥，丢失无法找回。开启后不共享在线状态。',
+          'Off by default. Use a fresh folder and the same key on every device. Lost keys cannot be reset. Presence will be off.',
         ),
       )
       .addToggle((t) =>
         t.setValue(!!c.encrypted).onChange((v) => {
           c.encrypted = v
+          presenceRows.forEach((row) => (row.hidden = v))
           keyBox.hidden = !v
+          backupBox.hidden = !v && !p.config.keyRef
         }),
       )
     const keyBox = el.createDiv()
@@ -1306,7 +1349,7 @@ export class Settings extends PluginSettingTab {
       .addText((t) => {
         field = t.inputEl
         field.type = 'password'
-        t.onChange((v) => {
+        t.setValue(recovery).onChange((v) => {
           recovery = v.trim()
           confirmed = false
           ack.setValue(false)
@@ -1322,7 +1365,9 @@ export class Settings extends PluginSettingTab {
             ack.setValue(false)
           }),
       )
-    new Setting(el)
+    const backupBox = el.createDiv()
+    backupBox.hidden = !c.encrypted && !p.config.keyRef
+    new Setting(backupBox)
       .setName(
         tr('我已在别处保存新旧恢复密钥', 'I have backed up my recovery keys'),
       )
@@ -1334,7 +1379,7 @@ export class Settings extends PluginSettingTab {
       )
       .addToggle((t) => {
         ack = t
-        t.onChange((v) => {
+        t.setValue(confirmed).onChange((v) => {
           confirmed = v
         })
       })
@@ -1351,33 +1396,67 @@ export class Settings extends PluginSettingTab {
         session: s3 && !removeToken ? session || stored.session || '' : '',
       }
     }
-    const result = el.createDiv()
-    function failure(where: HTMLElement, e: unknown) {
-      where.empty()
-      info(where, label(explain(e).message))
-      detail(where, String(e))
-    }
-    new Setting(el)
-      .setName(label('连接检查'))
-      .setDesc(label('在专用目录创建并清理临时探针，不上传笔记。'))
-      .addButton((b) =>
-        b.setButtonText(label('测试连接')).onClick(async () => {
-          let dav: Dav | undefined
-          b.setDisabled(true)
-          result.empty()
-          try {
-            dav = connect(c, getPassword(), p.vaultPath, getKeys())
-            await dav.test()
-            info(result, label('已连接，服务器通过了写入检查。'))
-          } catch (e) {
-            failure(result, e)
-          } finally {
-            dav?.close()
-            b.setDisabled(false)
+    const risk = el.createDiv()
+    if (!folder)
+      new Setting(risk)
+        .setName(label('允许当前地址和账号使用 HTTP'))
+        .setDesc(
+          label(
+            '默认关闭。网络中的其他人可能读取或篡改笔记、窃取密码。仅在了解风险后开启，更改地址或账号后需要重新确认。关闭已授权的 HTTP 会立即暂停同步。',
+          ),
+        )
+        .addToggle((t) => {
+          const scope = () => JSON.stringify([c.url, c.user])
+          refreshHTTP = () => {
+            risk.hidden = !/^http:\/\//i.test(c.url)
+            const enabled = /^http:\/\//i.test(c.url) && !!c.user
+            t.setDisabled(!enabled).setValue(enabled && c.httpGrant === scope())
           }
-        }),
+          refreshHTTP()
+          t.onChange(async (v) => {
+            c.httpGrant = v ? scope() : ''
+            if (!v && p.config.httpGrant === scope()) {
+              try {
+                await p.revokeHTTP()
+                new Notice('已关闭 HTTP 并暂停同步。请使用 HTTPS 重新连接。')
+              } catch (e) {
+                show(
+                  'error',
+                  tr('同步已暂停', 'Paused'),
+                  tr(
+                    '未能保存设置，请检查磁盘空间。',
+                    'Could not save settings. Check free disk space.',
+                  ),
+                )
+                new Notice('同步已暂停，但无法保存设置。请检查磁盘并重试。')
+              }
+            }
+          })
+        })
+
+    const options = el.createEl('details', { cls: 'ink-compat' })
+    options.hidden = c.channel !== 'webdav'
+    options.open = !!c.directoryLockMode
+    options.createEl('summary', {
+      text: tr('服务器兼容选项', 'Server compatibility'),
+    })
+    if (c.channel === 'webdav') {
+      el = options
+      toggle(
+        tr('兼容写入', 'Compatible writes'),
+        tr(
+          '仅当测试提示需要时开启。所有设备须使用续墨和相同设置。每次同步会额外备份上一版索引。',
+          'Enable only when suggested. Use InkRelay with matching settings on all devices. Each commit backs up the prior index.',
+        ),
+        'directoryLockMode',
       )
-    heading(tr('3 · 选择同步范围', '3 · Select files'))
+      el = pages[0].panel
+    }
+    intro(
+      1,
+      '默认同步整个库。只想同步部分内容时，每行填一个路径，例如「工作/项目」。',
+      'By default the whole vault is included. To narrow it, enter one path per line, e.g. Work/Projects.',
+    )
     new Setting(el)
       .setName(label('同步附件'))
       .setDesc(label('关闭后仅同步 Markdown 笔记。'))
@@ -1431,7 +1510,7 @@ export class Settings extends PluginSettingTab {
         'At the archive warning level, permanently remove older local revisions beyond retention. Off by default.',
       ],
     ] as const)
-      new Setting(el)
+      new Setting(k === 'autoPrune' ? protection : el)
         .setName(tr(zh, en))
         .setDesc(tr(desc, descEn))
         .addToggle((t) =>
@@ -1439,14 +1518,6 @@ export class Settings extends PluginSettingTab {
             c[k] = v
           }),
         )
-    button(el, tr('导出脱敏诊断', 'Export diagnostics'), () =>
-      p.diagnosticsFile(),
-    )
-    button(
-      el,
-      tr('共享笔记、协作草稿与设备', 'Shared notes, drafts and devices'),
-      () => new WorkspaceHub(p).open(),
-    )
     const resultScope = el.createDiv()
     button(el, tr('检查同步范围', 'Check scope'), () => {
       resultScope.empty()
@@ -1463,7 +1534,7 @@ export class Settings extends PluginSettingTab {
           text: report.skipped.join('\n'),
         })
     })
-    heading(tr('数据保护', 'Protection'))
+    el = protection
     slider(
       tr('本机历史空间上限', 'Local archive limit'),
       'historyMB',
@@ -1474,8 +1545,8 @@ export class Settings extends PluginSettingTab {
     info(
       el,
       tr(
-        '会在插件目录保存未加密的本机历史。超过 8 MiB 的文件分块归档，旧版本仅在手动清理时移除。',
-        'Local history is unencrypted in the plugin directory. Files over 8 MiB are archived in blocks. Cleanup is manual.',
+        '会在插件目录保存未加密的本机历史。超过 8 MiB 的文件分块归档，默认保留旧版本，开启自动清理后会按设置移除。',
+        'Local history is unencrypted in the plugin directory. Files over 8 MiB are archived in blocks. Automatic cleanup is off by default.',
       ),
     )
     button(el, tr('本机时光机', 'Local history'), () =>
@@ -1509,7 +1580,11 @@ export class Settings extends PluginSettingTab {
       ),
       'autoMerge',
     )
-    heading(label('编辑与提醒'))
+    intro(
+      3,
+      '提醒只影响显示，关闭在线状态仍会保护冲突版本。',
+      'Conflict protection stays on even when presence is off.',
+    )
     new Setting(el)
       .setName(label('提醒方式'))
       .setDesc(
@@ -1551,7 +1626,18 @@ export class Settings extends PluginSettingTab {
         label('仅共享光标所在行与总行数，不表示写作完成度。'),
         'lines',
       )
-    heading(tr('高级设置', 'Advanced'))
+    button(
+      el,
+      tr('共享笔记、协作草稿与设备', 'Shared notes, drafts and devices'),
+      () => new WorkspaceHub(p).open(),
+    )
+    intro(
+      4,
+      '通常不需要修改。网络较慢时可延长超时时间。',
+      'Defaults work for most connections. Increase the timeout for slow networks.',
+    )
+    language()
+
     if (!folder)
       slider(
         tr('文件传输限速（0 为不限）', 'Payload limit (0 = unlimited)'),
@@ -1560,42 +1646,6 @@ export class Settings extends PluginSettingTab {
         100,
         ' MiB/s',
       )
-    if (!folder)
-      new Setting(el)
-        .setName(label('允许当前地址和账号使用 HTTP'))
-        .setDesc(
-          label(
-            '默认关闭。网络中的其他人可能读取或篡改笔记、窃取密码。仅在了解风险后开启，更改地址或账号后需要重新确认。关闭已授权的 HTTP 会立即暂停同步。',
-          ),
-        )
-        .addToggle((t) => {
-          const scope = () => JSON.stringify([c.url, c.user])
-          refreshHTTP = () => {
-            const enabled = /^http:\/\//i.test(c.url) && !!c.user
-            t.setDisabled(!enabled).setValue(enabled && c.httpGrant === scope())
-          }
-          refreshHTTP()
-          t.onChange(async (v) => {
-            c.httpGrant = v ? scope() : ''
-            if (!v && p.config.httpGrant === scope()) {
-              try {
-                await p.revokeHTTP()
-                new Notice('已关闭 HTTP 并暂停同步。请使用 HTTPS 重新连接。')
-              } catch (e) {
-                failure(result, e)
-                new Notice('同步已暂停，但无法保存设置。请检查磁盘并重试。')
-              }
-            }
-          })
-        })
-    if (c.channel === 'webdav')
-      toggle(
-        label('绿联 WebDAV 兼容模式'),
-        label(
-          '用于忽略条件写入的服务器。所有设备都要使用续墨。每次提交会多保存一份旧索引。',
-        ),
-        'directoryLockMode',
-      )
     toggle(
       label('自动调整检查频率'),
       label('协作时加快，空闲或后台时降低频率。保存事件仍会触发同步。'),
@@ -1603,100 +1653,161 @@ export class Settings extends PluginSettingTab {
     )
     slider(label('检查服务器的间隔'), 'pollSeconds', 2, 60, label(' 秒'))
     slider(label('网络请求超时'), 'timeout', 5, 120, label(' 秒'))
-    info(
-      el,
-      label(
-        '保存后如看到“查看同步计划”，点击状态栏核对变更。升级索引前请先更新其他设备。',
-      ),
+    button(el, tr('导出脱敏诊断', 'Export diagnostics'), () =>
+      p.diagnosticsFile(),
     )
-    heading(tr('4 · 启动并核对计划', '4 · Start and review'))
-    const saved = el.createDiv()
-    new Setting(el)
-      .setName(
-        p.blocked
-          ? label('同步受阻')
-          : p.engine
-            ? label('正在自动同步')
-            : label('当前已暂停'),
-      )
-      .addButton((b) =>
-        b
-          .setButtonText(label('保存并开启'))
-          .setCta()
-          .onClick(async () => {
-            if (p.busy) {
-              info(saved, label('当前同步完成后即可保存。'))
-              return
-            }
-            b.setDisabled(true)
-            try {
-              const next = structuredClone(c)
-              const testedPassword = getPassword()
-              const testedKeys = getKeys()
-              const changesKey =
-                (!!recovery && next.encrypted) ||
-                !!(
-                  p.config.keyRef &&
-                  (!next.encrypted || !same() || !next.keyRef)
-                )
-              if (changesKey && !confirmed)
-                throw Error(
-                  tr(
-                    '请先备份恢复密钥并确认',
-                    'Back up and confirm your keys first',
-                  ),
-                )
-              const probe = connect(
-                next,
-                testedPassword,
-                p.vaultPath,
-                testedKeys,
-              )
-              try {
-                await probe.test()
-              } finally {
-                probe.close()
-              }
-              if (
-                p.busy ||
-                getPassword() !== testedPassword ||
-                (changesKey && !confirmed) ||
-                JSON.stringify(getKeys()) !== JSON.stringify(testedKeys) ||
-                JSON.stringify(c) !== JSON.stringify(next)
-              )
-                throw Error('设置发生变化，请重试')
-              next.hubUrl = p.config.hubUrl
-              next.hubKey = p.config.hubKey
-              next.enabled = true
-              await persistCredentials(
-                p.app.secretStorage,
-                p.config,
-                next,
-                {
-                  secret: folder ? '' : password || undefined,
-                  tokenRef: !testedKeys.session ? '' : session || undefined,
-                  keyRef: !next.encrypted ? '' : recovery || undefined,
-                },
-                () => p.saveData(next),
-              )
-              p.config = next
-              await p.start()
-              this.display()
-            } catch (e) {
-              failure(saved, e)
-            } finally {
-              b.setDisabled(false)
-            }
-          }),
-      )
-      .addButton((b) =>
-        b.setButtonText(label('暂停同步')).onClick(async () => {
-          p.stop()
-          p.config.enabled = false
-          await p.saveData(p.config)
+    const steps = {
+      input: tr('核对设置', 'Settings'),
+      access: tr('访问目录', 'Folder access'),
+      write: tr('检查安全写入', 'Safe writes'),
+      history: tr('读取同步记录', 'History'),
+      save: tr('保存并启动', 'Save and start'),
+    }
+    let running = false
+    const show = (kind: string, title: string, body: string) => {
+      if (revision !== this.revision) return
+      resetResult()
+      result.hidden = false
+      result.dataset.state = kind
+      result.setAttribute('role', kind === 'error' ? 'alert' : 'status')
+      result.createEl('strong', { text: title })
+      if (body) result.createDiv({ text: body })
+    }
+    function failure(error: unknown, step: CheckStep = 'save') {
+      const help = connectionHelp(error, c.language === 'en', step, c.channel)
+      if (step !== 'save') select(0)
+      if (help.compatible) {
+        options.open = true
+        options.scrollIntoView({ block: 'center' })
+      }
+      const title =
+        tr('未通过 · ', 'Failed · ') +
+        steps[step] +
+        (help.code ? ' (HTTP ' + help.code + ')' : '')
+      show('error', title, help.message)
+      new Notice(title + '\n' + help.message, 7000)
+    }
+    const run = async (save: boolean) => {
+      if (running) return
+      if (save && p.busy) {
+        show('pending', label('当前同步完成后即可保存。'), '')
+        return
+      }
+      running = true
+      let step: CheckStep = 'input'
+      const progress = (next: CheckStep) => {
+        step = next
+        show(
+          'pending',
+          steps[step] + '…',
+          step === 'save'
+            ? tr('正在应用设置…', 'Applying settings…')
+            : tr(
+                '测试只会读写临时文件和检查同步记录，不上传笔记。',
+                'Checking temporary files and history. No notes are uploaded.',
+              ),
+        )
+      }
+      const controls = [...pages.map((x) => x.panel), actions, nav]
+      controls.forEach((x) => (x.inert = true))
+      try {
+        progress('input')
+        const next = structuredClone(c)
+        const testedPassword = getPassword()
+        const testedKeys = getKeys()
+        const changesKey =
+          (!!recovery && next.encrypted) ||
+          !!(p.config.keyRef && (!next.encrypted || !same() || !next.keyRef))
+        if (save && changesKey && !confirmed)
+          throw Error(
+            tr('请先备份恢复密钥并确认', 'Back up and confirm your keys first'),
+          )
+
+        const probe = connect(next, testedPassword, p.vaultPath, testedKeys)
+        try {
+          await probe.test(progress)
+        } finally {
+          probe.close()
+        }
+        if (revision !== this.revision) return
+        if (!save) {
+          show(
+            'ok',
+            label('已连接，服务器通过了写入检查。'),
+            tr(
+              '尚未保存。可先选择同步范围，或直接保存并开启。',
+              'Not saved yet. Review files or save and start.',
+            ),
+          )
+          return
+        }
+        if (
+          p.busy ||
+          getPassword() !== testedPassword ||
+          (changesKey && !confirmed) ||
+          JSON.stringify(getKeys()) !== JSON.stringify(testedKeys) ||
+          JSON.stringify(c) !== JSON.stringify(next)
+        )
+          throw Error('设置发生变化，请重试')
+        progress('save')
+        next.hubUrl = p.config.hubUrl
+        next.hubKey = p.config.hubKey
+        next.enabled = true
+        await persistCredentials(
+          p.app.secretStorage,
+          p.config,
+          next,
+          {
+            secret: folder ? '' : password || undefined,
+            tokenRef: !testedKeys.session ? '' : session || undefined,
+            keyRef: !next.encrypted ? '' : recovery || undefined,
+          },
+          () => p.saveData(next),
+        )
+        p.config = next
+
+        await p.start()
+        if (revision === this.revision) {
           this.display()
-        }),
-      )
+          if (!p.problem)
+            new Notice(
+              tr(
+                '已保存。请在同步中心查看同步计划。',
+                'Saved. Check the plan in Sync center.',
+              ),
+            )
+        }
+      } catch (error) {
+        if (revision === this.revision) failure(error, step)
+      } finally {
+        controls.forEach((x) => (x.inert = false))
+        running = false
+      }
+    }
+    const actions = footer.createDiv({ cls: 'ink-settings-actions' })
+    const state = actions.createEl('span', {
+      text: p.blocked
+        ? label('同步受阻')
+        : p.engine
+          ? label('正在自动同步')
+          : label('当前已暂停'),
+    })
+    state.title = tr(
+      '这里显示已保存配置的运行状态。',
+      'Status of the saved configuration.',
+    )
+    button(actions, label('测试连接'), () => run(false))
+    button(actions, label('保存并开启'), () => run(true), true)
+    if (p.config.enabled)
+      button(actions, label('暂停同步'), async () => {
+        p.stop()
+        p.config.enabled = false
+        await p.saveData(p.config)
+        this.display()
+      })
+    if (p.blocked && p.problem)
+      show('error', label('同步受阻'), label(p.problem.message))
+
     if (p.config.secret || p.config.keyRef || p.config.tokenRef)
       button(el, tr('断开并清空凭据', 'Disconnect and clear credentials'), () =>
         new Ask(

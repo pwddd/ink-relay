@@ -54,8 +54,8 @@ const en: Record<string, string> = {
   打开同步中心: 'Open sync center',
   '请先升级所有设备上的续墨，再重新连接。':
     'Update InkRelay on all devices before reconnecting.',
-  '请改用 HTTPS，或在高级设置中为当前地址和账号允许 HTTP 明文传输。':
-    'Use HTTPS, or explicitly allow HTTP for this address and account under Advanced.',
+  '请改用 HTTPS，或在「连接」页中为当前地址和账号允许 HTTP 明文传输。':
+    'Use HTTPS, or explicitly allow HTTP for this address and account under Connection.',
   '无法登录，请检查账号、密码和文件夹权限。':
     'Check your credentials and folder permissions.',
   '存储空间不足，请清理空间后重试。': 'Free some disk space and retry.',
@@ -121,7 +121,6 @@ const en: Record<string, string> = {
   '允许当前地址和账号使用 HTTP': 'Allow HTTP for this address and account',
   '默认关闭。网络中的其他人可能读取或篡改笔记、窃取密码。仅在了解风险后开启，更改地址或账号后需要重新确认。关闭已授权的 HTTP 会立即暂停同步。':
     'HTTP exposes passwords and notes to others on the network. Only enable if you understand the risk. Changing the account or URL resets consent. Revoking it pauses sync.',
-  '绿联 WebDAV 兼容模式': 'UGREEN WebDAV compatibility',
   '用于忽略条件写入的服务器。所有设备都要使用续墨。每次提交会多保存一份旧索引。':
     'For servers that ignore conditional writes. Use InkRelay on every device. Each commit also backs up the prior index.',
   自动调整检查频率: 'Adaptive polling',

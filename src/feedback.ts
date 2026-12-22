@@ -12,7 +12,7 @@ export function explain(err: unknown) {
   const rules: [RegExp, string, boolean][] = [
     [
       /HTTP 未授权/,
-      '请改用 HTTPS，或在高级设置中为当前地址和账号允许 HTTP 明文传输。',
+      '请改用 HTTPS，或在「连接」页中为当前地址和账号允许 HTTP 明文传输。',
       true,
     ],
     [/恢复密钥|加密设置|远端已加密|范围不一致/, '', true],
@@ -48,7 +48,7 @@ export function explain(err: unknown) {
       true,
     ],
     [
-      /强 ETag|独占创建|快速更新|HTTP (412|20\d)\b|不支持/,
+      /忽略条件写入|强 ETag|独占创建|快速更新|HTTP (412|20\d)\b|不支持/,
       '服务器未通过安全写入检查，请查看连接设置。',
       true,
     ],

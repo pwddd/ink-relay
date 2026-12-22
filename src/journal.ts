@@ -43,11 +43,9 @@ export class Journal {
       }),
     )
   }
-  async decode(
-    data: Buffer,
-    get: (id: string) => Promise<Buffer>,
-  ): Promise<Index> {
+  header(data: Buffer) {
     const head = parse(data)
+    if (!head || typeof head !== 'object') throw Error('远端索引格式异常')
     if (
       'minReader' in head &&
       (!Number.isSafeInteger(head.minReader) || head.minReader > 2)
@@ -56,13 +54,24 @@ export class Journal {
     if (head.format === undefined) return head
     if (
       head.format !== 2 ||
+      typeof head.id !== 'string' ||
+      !/^[a-f0-9-]{36}$/.test(head.id) ||
       !Array.isArray(head.pages) ||
       head.pages.length > 20000 ||
+      !head.pages.every(validHash) ||
       !Array.isArray(head.tail) ||
       head.tail.length >= pageSize ||
       head.versions
     )
       throw Error('索引分段异常')
+    return head
+  }
+  async decode(
+    data: Buffer,
+    get: (id: string) => Promise<Buffer>,
+  ): Promise<Index> {
+    const head = this.header(data)
+    if (head.format === undefined) return head
     const versions: Version[] = [],
       next = new Map<string, Version[]>()
     const queue = head.pages.values()

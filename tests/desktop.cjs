@@ -27,6 +27,15 @@ let offline = false,
   lag = 0
 const proxy = http.createServer(async (req, res) => {
   await wait(lag)
+  if (!external && req.method==='PROPFIND') {
+    for(const status of [401,403,404,200]) {
+      if(req.headers.authorization==='Basic '+Buffer.from('test:fixture-'+status).toString('base64')){
+        res.writeHead(status)
+        res.end()
+        return
+      }
+    }
+  }
   if (offline) {
     res.writeHead(503)
     res.end()
@@ -109,6 +118,33 @@ async function driver(app, folder, alias, url, key, nas) {
       if (!toggle) throw Error('missing switch ' + root.outerHTML.slice(0, 500))
       if (!toggle.classList.contains('is-enabled'))
         throw Error('switch off ' + toggle.outerHTML)
+      if (!nas && alias==='A') {
+        const nav=[...root.querySelectorAll('.ink-nav button')]
+        const check=root.querySelector('.ink-check')
+        const action=text=>[...root.querySelectorAll('.ink-settings-actions button')].find(b=>b.textContent===text)
+        const pass=root.querySelector('input[type=password]')
+        if(nav.length!==5||!pass||!check||/UGREEN|服务模板|绿联/i.test(root.textContent)) throw Error('unexpected providers or sections')
+        const setPass=value=>{
+          pass.value=value
+          pass.dispatchEvent(new Event('input',{bubbles:true}))
+          if(!check.hidden)throw Error('stale check')
+        }
+        for (const tab of [...nav,nav[0]]) {
+          tab.click()
+          if (root.querySelectorAll('.ink-page:not([hidden])').length!==1||tab.getAttribute('aria-pressed')!=='true')throw Error('wrong panel')
+        }
+        for (const [code,hint] of [[401,'登录失败'],[403,'访问被拒绝'],[404,'找不到目录'],[200,'网页登录地址']]){
+          setPass('fixture-'+code)
+          action('测试连接').click()
+          await pause(()=>!check.hidden && check.dataset.state==='error')
+          if (!check.textContent.includes(hint)||check.textContent.includes('fixture-')||check.getAttribute('role')!=='alert')throw Error('wrong feedback '+check.textContent)
+        }
+        setPass('')
+        action('测试连接').click()
+        await pause(()=>!check.hidden && check.dataset.state==='ok')
+        if(!p.engine || p.config.secret!=='ink-lab'||app.secretStorage.getSecret('ink-lab')!=='local-test') throw Error('test changed saved credentials')
+        signal('checks')
+      }
       return toggle
     }
     await p.start()
@@ -595,6 +631,7 @@ DocumentRoot "${web}"
   await gate('moved')
   send('remove')
   await gate('protected')
+  if(!external)await gate('checks',1)
 }
 main()
   .catch((e) => {

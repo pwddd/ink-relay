@@ -50,7 +50,9 @@ module.exports = async function channels(app, folder, alias, url, testKey, _exte
       Array.from(scope.querySelectorAll('button')).find(
         (b) => b.textContent === text,
       )
+    button(root,'高级').click()
     set('语言 · Language', 'en', 'select')
+    button(root,'Connection').click()
     set('Storage', 'folder', 'select')
     set('Absolute folder path', repo)
     if (testKey) {
