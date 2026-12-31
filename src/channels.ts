@@ -1,4 +1,4 @@
-import { hasExtras, selected } from './preferences'
+import { hasExtras, allFiles } from './preferences'
 import { promises as fs, constants } from 'node:fs'
 import { join, relative, isAbsolute, sep, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -61,6 +61,7 @@ class Folder {
   constructor(
     private base: string,
     private vault: string,
+    private suffix = '',
   ) {}
   private async check() {
     if (!this.root) {
@@ -68,7 +69,7 @@ class Folder {
       const dir = await metadata(() => fs.realpath(resolve(this.base)))
       if (related(dir, await metadata(() => fs.realpath(this.vault))))
         throw Error('同步目录与知识库不能互相包含')
-      const root = join(dir, 'ink-relay-v2')
+      const root = join(dir, 'ink-relay-v2' + this.suffix)
       await fs.mkdir(root, { mode: 0o700 }).catch((e) => {
         if (!exists(e, 'EEXIST')) throw e
       })
@@ -225,6 +226,10 @@ class Folder {
     }
   }
 }
+const suffix = (c: Config) =>
+  c.deviceGroup?.trim()
+    ? '-' + hash(c.deviceGroup.trim().normalize()).slice(0, 24)
+    : ''
 export const identity = (c: Config) =>
   JSON.stringify(
     c.channel === 'webdav'
@@ -232,18 +237,69 @@ export const identity = (c: Config) =>
       : c.channel === 'folder'
         ? ['folder', resolve(c.url)]
         : ['s3', c.url, c.user, c.region],
-  )
+  ) + suffix(c)
 export function connect(
   c: Config,
   password: string,
   vault: string,
   keys: Keys = {},
 ) {
+  if (
+    c.advancedFiles?.some((f) => /^plugins\/.+\/data.json$/.test(f)) &&
+    !c.encrypted
+  )
+    throw Error('插件数据需要先开启加密')
   const backend = backendFor(c, password, vault).configure(
     !!c.encrypted,
     keys.recovery ?? '',
     keys.session,
   )
+  backend.group(suffix(c))
+  if (c.lanPath) {
+    const env = backend.envelope
+    if (!env || !isAbsolute(c.lanPath))
+      throw Error('局域网缓存需要加密和绝对路径')
+    const cache = new Folder(c.lanPath, vault, '-cache' + suffix(c))
+    let pending = 0,
+      offline = 0
+    backend.lan = {
+      async part(id) {
+        if (Date.now() < offline) return
+        let timer: ReturnType<typeof setTimeout> | undefined
+        try {
+          const result = await Promise.race([
+            cache.request('GET', env.name(id), {}),
+            new Promise<undefined>((resolve) => {
+              timer = setTimeout(() => resolve(undefined), 1000)
+            }),
+          ])
+          if (!result) {
+            offline = Date.now() + 60000
+            return
+          }
+          if (result.status === 200) return env.open(id, result.data)
+        } catch {
+          offline = Date.now() + 60000
+        } finally {
+          clearTimeout(timer)
+        }
+      },
+      async storePart(id, b) {
+        if (pending >= 3 || Date.now() < offline || b.length < 65536) return
+        pending++
+        try {
+          await cache.request(
+            'PUT',
+            env.name(id),
+            { 'If-None-Match': '*' },
+            env.seal(id, b),
+          )
+        } finally {
+          pending--
+        }
+      },
+    }
+  }
   backend.policy = hash(
     JSON.stringify([
       !!c.smart,
@@ -260,7 +316,7 @@ export function connect(
         ? [
             {
               hiddenFiles: c.hiddenFiles === true,
-              preferenceFiles: selected(c),
+              preferenceFiles: allFiles(c),
             },
           ]
         : []),
@@ -282,7 +338,7 @@ function backendFor(c: Config, password: string, vault: string) {
     throw Error('请填写地址')
   if (c.channel === 'folder')
     return new Dav('https://unused.invalid/', '', '', 60000, false, true, '', {
-      folder: new Folder(c.url, vault),
+      folder: new Folder(c.url, vault, suffix(c)),
     })
   if (!password || !c.user) throw Error('请填写地址、账号和密码')
   if (c.channel === 's3') {
@@ -308,4 +364,8 @@ function backendFor(c: Config, password: string, vault: string) {
     c.channel === 's3' ? { region: c.region } : undefined,
   )
 }
-export type Transport = { folder?: Folder; region?: string }
+export type Transport = {
+  folder?: Pick<Folder, 'request'>
+  region?: string
+  mobile?: boolean
+}

@@ -149,7 +149,12 @@ export class Disk implements Local {
   }
   async exportFile(group: string, p: string, data: Buffer) {
     if (!safe(p) || !safe(group) || !this.allowed(p)) throw Error('路径已排除')
-    const path = copies + '/' + group + '/' + p
+    const path =
+      copies +
+      '/' +
+      group +
+      '/' +
+      (preference(p) ? '配置副本/' + p.slice(10) : p)
     await atomic(await this.path(path, true, true), data, true)
     return path
   }
@@ -180,9 +185,18 @@ export class Disk implements Local {
     if (!st.isFile() || st.nlink !== 1n) throw Error('文件身份异常')
     return [st.dev, st.ino, st.birthtimeNs, st.ctimeNs, st.mtimeNs].join('-')
   }
+  async release(p: string, b: Buffer, id: string) {
+    const dest = await this.moveAside(p, b, id)
+    return (await this.app.vault.adapter.trashSystem?.(dest).catch(() => false))
+      ? '系统废纸篓'
+      : dest
+  }
   async recycle(p: string, expected: Buffer, identity?: string) {
     if (!plainNote(p)) throw Error('已保留本机文件，请核对后手动移除')
     await this.archive?.capture(p, expected, true)
+    return this.moveAside(p, expected, identity)
+  }
+  private async moveAside(p: string, expected: Buffer, identity?: string) {
     const src = await this.path(p)
     const group = '回收站-' + randomUUID()
     const dest = copies + '/' + group + '/' + p
@@ -240,6 +254,7 @@ export class Disk implements Local {
     return !this.scope(p)
   }
   private extraFiles = new Map<string, ExtraFile>()
+  private dirs: import('./optional').DirectoryCache = new Map()
   private lastExtra = 0
   async refreshExtras(dirty?: Set<string>) {
     if (
@@ -247,12 +262,14 @@ export class Disk implements Local {
       (dirty && Date.now() - this.lastExtra < 15000)
     )
       return
+    if (!dirty) this.dirs.clear()
     const files = await discover(
       this.root,
       this.app.vault.configDir,
       this.options,
       this.exclusions,
       this.active,
+      this.dirs,
     )
     this.check()
     const next = new Map(
@@ -335,6 +352,63 @@ export class Disk implements Local {
     } finally {
       await f.close()
     }
+  }
+  // Preview-only checkpoint. Never used for upload, restore, audit or local writes.
+  private scanned?: Map<
+    string,
+    { stamp: string; length: number; id: string; at: number }
+  >
+  private unflushed = 0
+  async scan(p: string) {
+    const file = this.stateFile + '.scan'
+    if (!this.scanned) {
+      this.scanned = new Map()
+      try {
+        const st = await fs.lstat(file)
+        if (st.isFile() && st.size <= 4 * 1048576 && st.nlink === 1) {
+          const rows = JSON.parse(
+            (
+              await fs.readFile(file, {
+                flag: constants.O_RDONLY | constants.O_NOFOLLOW,
+              })
+            ).toString(),
+          )
+          if (Array.isArray(rows)) this.scanned = new Map(rows)
+        }
+      } catch {
+        /* Optional accelerator. Always rebuild on a cache miss. */
+      }
+    }
+    const key = hash(p),
+      stamp = await this.identity(p)
+    const prev = this.scanned.get(key)
+    const age = Date.now() - (prev?.at || 0)
+    if (
+      prev?.stamp === stamp &&
+      age >= 0 &&
+      age < 600000 &&
+      Number.isSafeInteger(prev.length) &&
+      prev.length <= this.maxBytes &&
+      /^[a-f0-9]{64}$/.test(prev.id)
+    )
+      return prev
+    const record = { stamp, ...(await this.fingerprint(p)), at: Date.now() }
+    if (stamp !== (await this.identity(p))) throw Error('文件发生变化')
+    this.scanned.set(key, record)
+    if (this.scanned.size > 8192)
+      this.scanned.delete(this.scanned.keys().next().value!)
+    if (++this.unflushed >= 16) await this.flushScan()
+    return record
+  }
+  async flushScan() {
+    if (!this.scanned || !this.unflushed) return
+    this.check()
+    await atomic(
+      this.stateFile + '.scan',
+      Buffer.from(JSON.stringify([...this.scanned])),
+      false,
+    ).catch(() => {})
+    this.unflushed = 0
   }
   async fingerprint(p: string) {
     const h = createHash('sha256')

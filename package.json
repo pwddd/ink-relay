@@ -1,6 +1,6 @@
 {
   "name": "ink-relay",
-  "version": "0.0.5",
+  "version": "0.4.0",
   "description": "换一台设备，接着写。通过 WebDAV、S3 或共享文件夹同步笔记，比较冲突并离线恢复本机历史。",
   "main": "main.js",
   "scripts": {
@@ -28,8 +28,11 @@
     "typescript": "^5.9.3"
   },
   "dependencies": {
+    "@noble/ciphers": "^1.3.0",
+    "@noble/hashes": "^1.8.0",
     "@xmldom/xmldom": "^0.9.12",
     "aws4": "^1.13.2",
+    "buffer": "^6.0.3",
     "diff": "^8.0.4",
     "yjs": "13.6.33"
   },

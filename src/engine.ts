@@ -1,3 +1,4 @@
+import { staged } from './preferences'
 import { plainNote } from './safety'
 import type { StorageBackend } from './storage'
 import { plan, priority, Preview, Snapshot, Intent } from './safety'
@@ -18,9 +19,12 @@ import {
 } from './dav'
 
 export interface Local {
+  release?(p: string, data: Buffer, identity: string): Promise<string>
   lazy?: boolean
   archive?: import('./history').Archive
   identity?(p: string): Promise<string>
+  scan?(p: string): Promise<{ length: number; id: string }>
+  flushScan?(): Promise<void>
   fingerprint?(p: string): Promise<{ length: number; id: string }>
   chunks?(p: string): AsyncIterable<Buffer>
   receive?(
@@ -50,6 +54,8 @@ export interface Local {
   save(s: State): Promise<void>
 }
 export interface State {
+  cloud?: string[]
+  pinned?: string[]
   lastChecked?: number
   anchors?: [string, number][]
   identities?: [string, string][]
@@ -102,9 +108,55 @@ export interface Issue {
 
 const emptyHash = hash('')
 export class Engine {
+  roundInfo?: import('./diagnosis').Round
   forcePreview = false
   reviewEach = false
   offlineDays = 30
+  cloud = new Set<string>()
+  pinned = new Set<string>()
+  async manage(p: string, mode: 'release' | 'pin' | 'unpin') {
+    if (
+      !this.previous ||
+      !safe(p) ||
+      /\.(md|base|canvas)$/i.test(p) ||
+      p.split('/').some((x) => x.startsWith('.')) ||
+      this.disk.allowed?.(p) === false ||
+      this.preview ||
+      this.issues.has(p)
+    )
+      throw Error('请先完成附件同步')
+    if (mode !== 'release') {
+      if (mode === 'pin') this.pinned.add(p)
+      else this.pinned.delete(p)
+      this.lifecycleDirty = true
+      await this.checkpoint(this.previous)
+      if (this.deferred.has(p) && mode === 'pin') this.requested.add(p)
+      return ''
+    }
+    if (!this.disk.release || !this.disk.identity || this.pinned.has(p))
+      throw Error('请先取消常驻')
+    const identity = await this.disk.identity(p)
+    const b = await this.disk.read(p)
+    if (!b || !this.synced(p, hash(b))) throw Error('附件还有未同步的修改')
+    const current = (await this.dav.read(true)).index
+    const v = heads(current).get(p)
+    if (
+      current.id !== this.previous.id ||
+      digest(current.versions) !== digest(this.previous.versions) ||
+      !v ||
+      v.deleted ||
+      v.hash !== hash(b) ||
+      !(await this.dav.get(v.hash, true)).equals(b)
+    )
+      throw Error('远端版本有变化，请重新同步')
+    this.cloud.add(p)
+    this.intents.delete(p)
+    this.lifecycleDirty = true
+    await this.checkpoint(this.previous)
+    const dest = await this.disk.release(p, b, identity)
+    this.deferred.add(p)
+    return dest
+  }
   deferred = new Set<string>()
   requested = new Set<string>()
   guard = false
@@ -183,7 +235,12 @@ export class Engine {
     }
   }
   noteRemoval(path: string, target?: string) {
-    if (preference(path) || (target && preference(target))) return
+    if (
+      this.cloud.has(path) ||
+      preference(path) ||
+      (target && preference(target))
+    )
+      return
     const old = this.base.get(path)
     if (
       !old ||
@@ -253,9 +310,9 @@ export class Engine {
       else if (
         version &&
         !local &&
-        this.disk.lazy &&
+        ((this.disk.lazy && !base) || this.cloud.has(p)) &&
+        !this.pinned.has(p) &&
         !preference(p) &&
-        !base &&
         !/\.md$/i.test(p)
       )
         continue
@@ -281,6 +338,21 @@ export class Engine {
         throw Error('撤销备份校验失败')
     return { objects: ids.size, drift }
   }
+  async exportCurrent() {
+    if (!this.previous || !this.disk.exportFile) throw Error('请先完成同步')
+    const group = '当前版本-' + randomUUID()
+    let count = 0
+    for (const v of heads(this.previous).values()) {
+      if (v.deleted || this.disk.allowed?.(v.path) === false) continue
+      await this.disk.exportFile(
+        group,
+        v.path,
+        await this.dav.get(v.hash, true),
+      )
+      count++
+    }
+    return { group, count }
+  }
   async recover(s: Snapshot) {
     if (!this.disk.exportFile || !this.previous || !this.snapshots.includes(s))
       throw Error('快照不可用')
@@ -301,6 +373,8 @@ export class Engine {
   undo: Undo[] = []
   activity: EventRow[] = []
   private log(path: string, action: string) {
+    const r = this.roundInfo
+    if (r) r.actions[action] = (r.actions[action] || 0) + 1
     this.activity.unshift({ path, action, time: Date.now() })
     if (this.activity.length > 100) this.activity.pop()
   }
@@ -344,6 +418,15 @@ export class Engine {
             ['loss', 'shrink', 'edit'].includes(r.kind),
         )
         .slice(-10000)
+      this.cloud = new Set(state.cloud)
+      this.pinned = new Set(state.pinned)
+      for (const p of [...this.cloud, ...this.pinned])
+        if (
+          !safe(p) ||
+          /\.(md|base|canvas)$/i.test(p) ||
+          p.split('/').some((x) => x.startsWith('.'))
+        )
+          throw Error('附件记录损坏')
       this.anchors = new Map(state.anchors)
       this.identities = new Map(state.identities)
       this.policyAck = state.policyAck
@@ -398,6 +481,8 @@ export class Engine {
   private async checkpoint(index: Index) {
     this.snapshots.length = Math.min(this.retention, this.snapshots.length)
     const state = {
+      cloud: [...this.cloud],
+      pinned: [...this.pinned],
       lastChecked: Date.now(),
       id: index.id,
       count: index.versions.length,
@@ -495,8 +580,10 @@ export class Engine {
     copies: Map<string, string>,
     applied: Map<string, string>,
   ) {
+    this.roundInfo?.step('读取索引')
     const { index, tag } = await this.dav.read(!!this.state)
     if (this.state && index.id !== this.state.id) throw Error('索引被替换')
+    this.roundInfo?.step('对比变化')
     const paths = new Set(dirty)
     for (const path of this.requested) paths.add(path)
     for (const [p, at] of this.retry) if (at <= Date.now()) paths.add(p)
@@ -592,7 +679,10 @@ export class Engine {
           overdue ||
           this.forcePreview ||
           this.reviewEach,
+        this.cloud,
+        this.pinned,
       )
+      await this.disk.flushScan?.()
       if (
         view &&
         this.reviewEach &&
@@ -619,6 +709,10 @@ export class Engine {
           view.reason = '同步预演。确认前不会发布或替换笔记。'
         view.token = hash(view.token + view.reason)
       }
+      if (view)
+        for (const row of view.entries)
+          if (staged(row.path) && row.action === '下载')
+            row.action = '另存配置副本'
       if (view && this.requested.size) {
         for (const x of view.entries)
           if (this.requested.has(x.path) && x.action === '附件按需下载')
@@ -773,6 +867,7 @@ export class Engine {
           this.dav.upload
         ) {
           const large = await this.disk.fingerprint(p)
+          if (this.cloud.delete(p)) changed = true
           checkRead(p, large.id)
           if (large.length > 8388608)
             await this.disk.archive?.captureStream(
@@ -824,6 +919,7 @@ export class Engine {
         this.issues.delete(p)
         const head = this.remote.get(p)
         if (data) {
+          if (this.cloud.delete(p)) changed = true
           if (this.intents.delete(p)) changed = true
           if (!head?.deleted && this.seen.delete(p)) changed = true
         }
@@ -1070,7 +1166,19 @@ export class Engine {
         }
         if (!data) {
           if (!remote) return
-          if (base) {
+          if (staged(p)) {
+            const copy = await this.disk.copy(
+              p,
+              await this.dav.get(remote),
+              '配置待核对',
+            )
+            this.issues.set(p, {
+              copy,
+              message: '配置已另存，请核对后手动安装 ' + copy,
+            })
+            return
+          }
+          if (base && !this.cloud.has(p)) {
             const intent = this.intents.get(p)
             if (
               intent &&
@@ -1105,7 +1213,8 @@ export class Engine {
             return
           }
           if (
-            this.disk.lazy &&
+            (this.disk.lazy || this.cloud.has(p)) &&
+            !this.pinned.has(p) &&
             !preference(p) &&
             !/\.md$/i.test(p) &&
             !this.requested.has(p)
@@ -1113,7 +1222,6 @@ export class Engine {
             this.deferred.add(p)
             return
           }
-          this.requested.delete(p)
           if (
             item?.bytes &&
             item.bytes > 8388608 &&
@@ -1129,6 +1237,8 @@ export class Engine {
           else await this.disk.create(p, await this.dav.get(remote))
           this.base.set(p, remote)
           this.anchors.set(p, revision!)
+          this.cloud.delete(p)
+          this.requested.delete(p)
           this.log(p, '已下载')
           changed = true
         } else if (
@@ -1148,7 +1258,7 @@ export class Engine {
               remote !== emptyHash &&
               !this.held.has(p) &&
               !this.disk.recent?.(p))) &&
-          (plainNote(p) || (adopt && preference(p)))
+          (plainNote(p) || (adopt && preference(p) && !staged(p)))
         ) {
           const incoming = await this.dav.get(remote)
           await this.disk.replace(p, data, incoming, !!adopt)
@@ -1215,6 +1325,10 @@ export class Engine {
     const large = (p: string) =>
       Math.max(this.disk.size?.(p) ?? 0, this.remote.get(p)?.bytes ?? 0) >
       8 * 1048576
+    if (this.roundInfo) {
+      this.roundInfo.step('处理文件')
+      this.roundInfo.total += sorted.length
+    }
     const big = sorted.filter(large)
     const queue = sorted.filter((p) => !large(p)).values()
     const running = this.inFlight
@@ -1226,6 +1340,7 @@ export class Engine {
           try {
             await reconcile(p)
           } finally {
+            if (this.roundInfo) this.roundInfo.done++
             running.delete(p)
           }
         }
@@ -1316,6 +1431,7 @@ export class Engine {
         this.snapshots[0]?.count === index.versions.length
       )
         await this.disk.save({ ...this.state, snapshots: [...this.snapshots] })
+      this.roundInfo?.step('提交索引')
       await this.dav.commit(next, tag)
       changes.forEach((v, i) =>
         this.positions.set(v.path, index.versions.length + i + 1),
@@ -1347,6 +1463,7 @@ export class Engine {
       this.needsReview = true
       changed = true
     }
+    this.roundInfo?.step('保存进度')
     if (changed || this.lifecycleDirty) await this.checkpoint(next)
     this.previous = next
     if (next !== index) for (const v of changes) this.remote.set(v.path, v)
@@ -1371,6 +1488,8 @@ export class Engine {
         Date.now(),
         undefined,
         true,
+        this.cloud,
+        this.pinned,
       )
     }
   }

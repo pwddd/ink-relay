@@ -31,13 +31,13 @@ jobs:
           npm ci --no-audit --no-fund
           npm run package
           node tests/cli.cjs
-          node --import tsx --test tests/connection.test.ts tests/workspace.test.ts tests/scope.test.ts tests/optional.test.ts tests/issues.test.ts
+          node --import tsx --test tests/connection.test.ts tests/protocol040.test.ts tests/release.test.ts tests/workspace.test.ts tests/scope.test.ts tests/optional.test.ts tests/issues.test.ts
       - name: Publish verified packages
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           v="$GITHUB_REF_NAME"
-          files=(main.js manifest.json styles.css THIRD_PARTY_NOTICES.txt "dist/ink-relay-$v.zip" "dist/ink-relay-mobile-$v.zip" "dist/ink-relay-server-$v.zip")
+          files=(dist/ink-relay-restore.cjs main.js manifest.json styles.css THIRD_PARTY_NOTICES.txt "dist/ink-relay-$v.zip" "dist/ink-relay-mobile-$v.zip" "dist/ink-relay-server-$v.zip")
           for file in dist/*-"$v".zip; do unzip -tq "$file"; done
           for file in "${files[@]}"; do
             (cd "$(dirname "$file")" && sha256sum "$(basename "$file")")

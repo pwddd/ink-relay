@@ -277,3 +277,79 @@ test('stalled read-only metadata lookup during discovery retries without losing 
   assert(stalled)
   assert.deepEqual(a.disk.list(), [hotkeys])
 })
+test('advanced preferences require separate consent and never install plugin code', async (t) => {
+  const make = await lab(t)
+  const options = {
+    advancedFiles: [
+      'app.json',
+      'core-plugins.json',
+      'plugins/demo/main.js',
+      'snippets/夜间.css',
+      'themes/Light/theme.css',
+      'community-plugins.json',
+      'plugins/ink-relay/main.js',
+    ],
+  }
+  const a = await make('a', options),
+    b = await make('b', options),
+    c = await make('c', { hiddenFiles: true })
+  for (const name of options.advancedFiles)
+    await a.write(
+      '.obsidian/' + name,
+      name === 'app.json'
+        ? '{}'
+        : name.endsWith('.json')
+          ? '["alpha"]'
+          : 'hello',
+    )
+  await a.engine.run()
+  assert.equal(a.engine.history.length, 6)
+  await b.engine.run()
+  assert.equal(await b.read('.obsidian/app.json'), '{}')
+  assert.equal(await b.read('.obsidian/snippets/夜间.css'), 'hello')
+  for (const path of [
+    'core-plugins.json',
+    'community-plugins.json',
+    'plugins/demo/main.js',
+  ]) {
+    await assert.rejects(b.read('.obsidian/' + path))
+    assert.ok(b.engine.issues.get('.obsidian/' + path)?.copy)
+  }
+  await c.engine.run()
+  await assert.rejects(c.read('.obsidian/app.json'))
+  assert.throws(() =>
+    validPreference(
+      '.obsidian/plugins/demo/data.json',
+      Buffer.from('{"nested":{"api_key":"no"}}'),
+    ),
+  )
+  for (const p of [
+    'plugins/ink-relay/main.js',
+    'plugins/../main.js',
+    'themes/../theme.css',
+    'workspace.json',
+    'plugins/aaa/cache.json',
+  ])
+    assert(!syncPath('.obsidian/' + p))
+})
+test('incremental directory cache discovers in-place edits, additions and removals', async (t) => {
+  const a = await (await lab(t))('a', { hiddenFiles: true })
+  const { discover } = await import('../src/optional')
+  const cache = new Map()
+  const scan = () =>
+    discover(a.root, '.obsidian', { hiddenFiles: true }, [], () => true, cache)
+  await a.write('.x/a', '1')
+  const first = await scan()
+  assert.equal(first.length, 1)
+  const cached = cache.get('.x')
+  await a.write('.x/a', 'longer')
+  assert.equal((await scan())[0].size, 6)
+  assert.equal(cache.get('.x').entries, cached.entries)
+  await a.write('.x/b', '2')
+  assert.equal((await scan()).length, 2)
+  await fs.unlink(join(a.root, '.x/a'))
+  assert.deepEqual(
+    (await scan()).map((x) => x.path),
+    ['.x/b'],
+  )
+})

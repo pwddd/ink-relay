@@ -1,5 +1,12 @@
 import { Report } from './report'
-import { preferences, selected } from './preferences'
+import {
+  preferences,
+  selected,
+  extended,
+  advanced,
+  extraName,
+  staged,
+} from './preferences'
 import { connectionHelp, type CheckStep } from './connection'
 import { WorkspaceHub } from './companion'
 import { rebuild } from './rebuild'
@@ -295,7 +302,11 @@ export class Compare extends Modal {
           {},
         ),
       )
-      if (!issue.tombstone && (plainNote(path) || preference(path)))
+      if (
+        !issue.tombstone &&
+        !staged(path) &&
+        (plainNote(path) || preference(path))
+      )
         button(actions, this.p.t('使用服务器上的版本'), () =>
           use(
             preference(path)
@@ -328,7 +339,7 @@ const sections = {
   history: '版本历史',
   devices: '设备',
   tasks: '任务与性能',
-  snapshot: '快照与空间',
+  snapshot: '恢复与空间',
   debug: '诊断',
 }
 type Section = keyof typeof sections
@@ -380,6 +391,8 @@ export class Center extends Modal {
     })
     const update = () => {
       const sig = [
+        p.engine?.roundInfo?.done,
+        p.engine?.roundInfo?.phase,
         p.lastSuccess,
         p.engine?.preview?.token,
         p.report,
@@ -589,6 +602,76 @@ export class Center extends Modal {
         })
       return
     }
+    if (this.section === 'debug' || this.section === 'tasks') {
+      const r = e?.roundInfo
+      if (r) {
+        info(
+          el,
+          r.phase +
+            ' · ' +
+            r.done +
+            ' / ' +
+            r.total +
+            ' · ' +
+            [...e!.inFlight].join('、'),
+        )
+        button(el, '暂停同步', () => p.toggle())
+      }
+      for (const x of p.summaries.slice(0, this.section === 'debug' ? 20 : 1)) {
+        const box = el.createEl('details')
+        box.createEl('summary', {
+          text:
+            new Date(x.time).toLocaleTimeString() +
+            ' · ' +
+            x.result +
+            ' · ' +
+            x.ms +
+            ' ms · ' +
+            x.checked +
+            ' 项',
+        })
+        if (x.failure) info(box, x.failure)
+        info(
+          box,
+          Object.entries(x.phases)
+            .map(([k, v]) => k + ' ' + v + ' ms')
+            .join(' · '),
+        )
+        info(
+          box,
+          '请求 ' +
+            x.requests +
+            ' 次，发送 ' +
+            x.sent +
+            ' B，接收 ' +
+            x.received +
+            ' B，复用 ' +
+            x.reused +
+            ' B，其中局域网 ' +
+            x.lan +
+            ' B。重试 ' +
+            x.retries +
+            ' 次，复核目录 ' +
+            x.probes +
+            ' 次。',
+        )
+        info(
+          box,
+          Object.entries({ ...x.operations, ...x.actions })
+            .map(([k, v]) => k + ' × ' + v)
+            .join(' · '),
+        )
+        info(
+          box,
+          '待处理 ' +
+            x.issues +
+            ' 项，按需下载 ' +
+            x.deferred +
+            ' 项。' +
+            (x.retries || x.probes ? '网络响应较慢，请检查存储连接。' : ''),
+        )
+      }
+    }
     if (e && this.section === 'tasks') {
       const t = p.transfer
       info(
@@ -650,11 +733,19 @@ export class Center extends Modal {
         el,
         '快照记录变更前的服务器版本。另存会下载当前同步范围内的文件到恢复目录，不覆盖现有笔记。远端历史永久保留。',
       )
-      const run = async (job: 'audit' | 'measure' | 'clear' | number) => {
+      const run = async (
+        job: 'export' | 'audit' | 'measure' | 'clear' | number,
+      ) => {
         if (p.engine !== e) return
         await p.maintenance(job)
         this.draw()
       }
+      button(actions, '导出当前远端版本', () => run('export'))
+      button(actions, '本机历史', () => new TimeMachine(p).open())
+      button(actions, '查看已移除', () => {
+        this.section = 'removed'
+        this.draw()
+      })
       if (p.auditController)
         button(actions, p.t('取消检查'), () => p.auditController?.abort())
       else
@@ -1020,6 +1111,21 @@ class TimeMachine extends Modal {
       draw()
     }
     draw()
+    button(el, '隔离未引用的历史对象', () =>
+      new Ask(
+        p,
+        '先核对本机历史',
+        '将未被任何版本引用的对象移到本机历史下的独立目录。不会删除内容，核对后可手动移走。',
+        async () => {
+          const r = await a.quarantine()
+          new Notice(
+            r.count
+              ? '已隔离 ' + r.count + ' 项至 ' + r.folder
+              : '没有未引用的对象',
+          )
+        },
+      ).open(),
+    )
     button(el, tr('清理旧版本', 'Prune old versions'), () =>
       new Ask(
         p,
@@ -1602,12 +1708,14 @@ export class Settings extends PluginSettingTab {
     const group = el.createEl('details', { cls: 'ink-config-group' })
     const heading = group.createEl('summary')
     const updateGroup = () => {
-      const n = selected(c).length
+      const n = selected(c).length + advanced(c).length
       heading.setText(
         tr('Obsidian 配置', 'Obsidian settings') +
           ' · ' +
           (n
-            ? tr('已选 ', 'Selected ') + n + ' / ' + preferences.length
+            ? tr('已选 ', 'Selected ') +
+              n +
+              (advanced(c).length ? ' 项' : ' / ' + preferences.length)
             : tr('不同步', 'Off')),
       )
     }
@@ -1615,8 +1723,8 @@ export class Settings extends PluginSettingTab {
     info(
       group,
       tr(
-        '仅同步勾选的配置文件，排除路径仍有效。包含路径、附件和按需下载开关不影响这里。插件、工作区和续墨数据留在本机。',
-        'Only selected files sync. Exclusions apply. Include paths and attachment settings do not. Plugins, workspaces and InkRelay data stay local.',
+        '仅同步勾选的配置文件，排除路径仍有效。包含路径、附件和按需下载开关不影响这里。工作区和续墨数据留在本机。',
+        'Only selected files sync. Exclusions apply. Include paths and attachment settings do not. Workspaces and InkRelay data stay local.',
       ),
     )
     for (const [file, zh, en, desc, descEn] of preferences) {
@@ -1634,11 +1742,69 @@ export class Settings extends PluginSettingTab {
           }),
         )
     }
+    for (const [file, zh, en] of extended)
+      new Setting(group)
+        .setName(tr(zh, en))
+        .setDesc(file)
+        .addToggle((t) =>
+          t.setValue(advanced(c).includes(file)).onChange((v) => {
+            c.advancedFiles = v
+              ? [...advanced(c), file]
+              : advanced(c).filter((x) => x !== file)
+            clearScope()
+            updateGroup()
+          }),
+        )
+    const custom = group.createEl('details')
+    custom.createEl('summary', {
+      text: tr('主题、CSS 和指定社区插件', 'Themes, CSS and selected plugins'),
+    })
+    info(
+      custom,
+      '每行填写一个名称或插件 ID。未列出的插件不参与。插件文件和启用清单只另存供核对，不自动安装或启用。插件数据需加密，填写前请检查是否含隐私或凭据。',
+    )
+    for (const [name, prefix, tail, files] of [
+      ['主题名称', 'themes/', '/theme.css', ['/theme.css', '/manifest.json']],
+      ['样式片段名称（省略 .css）', 'snippets/', '.css', ['.css']],
+      [
+        '社区插件代码 ID',
+        'plugins/',
+        '/main.js',
+        ['/main.js', '/styles.css', '/manifest.json'],
+      ],
+      ['社区插件数据 ID', 'plugins/', '/data.json', ['/data.json']],
+    ] as const) {
+      const names = advanced(c)
+        .filter((f) => f.startsWith(prefix) && f.endsWith(tail))
+        .map((f) => f.slice(prefix.length, -tail.length))
+      const setting = new Setting(custom).setName(name)
+      setting.addTextArea((t) =>
+        t.setValue(names.join('\n')).onChange((v) => {
+          const list = v
+            .split('\n')
+            .map((x) => x.trim())
+            .filter(Boolean)
+          const valid = list.filter(
+            (x) => !x.includes('/') && extraName(prefix + x + tail),
+          )
+          setting.setDesc(
+            valid.length === list.length ? '' : '无效名称或续墨自身已跳过。',
+          )
+          c.advancedFiles = advanced(c)
+            .filter(
+              (f) => !f.startsWith(prefix) || !files.some((s) => f.endsWith(s)),
+            )
+            .concat(valid.flatMap((x) => files.map((s) => prefix + x + s)))
+          updateGroup()
+          clearScope()
+        }),
+      )
+    }
     info(
       el,
       tr(
-        '开启以上任一项前，请先把各端升级到 0.0.4 或更高版本，旧版遇到隐藏路径会暂停。已有偏好不同时会保留两版供你选择。关闭后远端历史仍保留。',
-        'Upgrade every device to 0.0.4 or later first. Older versions stop on hidden paths. Conflicting preferences are kept for review. Turning sync off retains remote history.',
+        '开启以上任一项前，请先把各端升级到 0.4.0 或更高版本，旧版遇到隐藏路径会暂停。已有偏好不同时会保留两版供你选择。关闭后远端历史仍保留。',
+        'Upgrade every device to 0.4.0 or later first. Older versions stop on hidden paths. Conflicting preferences are kept for review. Turning sync off retains remote history.',
       ),
     )
     new Setting(el)
@@ -1919,6 +2085,34 @@ export class Settings extends PluginSettingTab {
     )
     slider(label('检查服务器的间隔'), 'pollSeconds', 2, 60, label(' 秒'))
     slider(label('网络请求超时'), 'timeout', 5, 120, label(' 秒'))
+    new Setting(el)
+      .setName(tr('文件列表状态', 'Explorer status'))
+      .setDesc('只标记待确认、排队、传输中和常驻的文件。')
+      .addToggle((t) =>
+        t.setValue(c.badges).onChange((v) => {
+          c.badges = v
+        }),
+      )
+    new Setting(el)
+      .setName(tr('设备组', 'Device group'))
+      .setDesc(
+        '同一组使用同一个独立远端目录。留空沿用原目录。切换后请核对首次预演，同步范围由每台设备单独选择。',
+      )
+      .addText((t) =>
+        t.setValue(c.deviceGroup).onChange((v) => {
+          c.deviceGroup = v.trim()
+        }),
+      )
+    new Setting(el)
+      .setName(tr('局域网缓存', 'LAN cache'))
+      .setDesc(
+        '可选。开启端到端加密后，填写库外已挂载的专用共享目录。只缓存加密内容，断开后回到主存储。',
+      )
+      .addText((t) =>
+        t.setValue(c.lanPath).onChange((v) => {
+          c.lanPath = v.trim()
+        }),
+      )
     button(el, tr('导出脱敏诊断', 'Export diagnostics'), () =>
       p.diagnosticsFile(),
     )
@@ -2121,7 +2315,23 @@ export class Downloads extends Modal {
       for (const path of [...e.deferred]
         .filter((x) => x.includes(filter.value))
         .slice(0, 100)) {
-        button(row(list, path, ''), this.p.t('下载'), async () => {
+        const entry = row(list, path, '')
+        button(entry, '下载并常驻', async () => {
+          if (this.p.engine !== e || this.p.blocked || this.p.busy || e.preview)
+            throw Error('请先完成当前同步')
+          this.p.busy = true
+          try {
+            await e.manage(path, 'pin')
+          } finally {
+            this.p.busy = false
+          }
+          await this.p.run()
+          if (e.preview) {
+            this.close()
+            this.p.review()
+          } else show()
+        })
+        button(entry, this.p.t('下载'), async () => {
           if (this.p.engine !== e || this.p.blocked || this.p.busy || e.preview)
             throw Error('请先完成当前同步')
           e.requested.add(path)

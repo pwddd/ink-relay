@@ -157,5 +157,92 @@ DocumentRoot "${web}"
     const id = hash(large)
     assert.equal(hash(await dav.get(id)), id)
     dav.close()
+    // Use the browser build and an Obsidian requestUrl stand-in against this
+    // disposable Apache instance. Only the loopback fixture is plain HTTP.
+    const { buildSync } = await import('esbuild')
+    const bundle = buildSync({
+      entryPoints: ['src/mobile.ts'],
+      bundle: true,
+      format: 'cjs',
+      external: ['obsidian'],
+      platform: 'browser',
+      inject: ['src/polyfill.ts'],
+      alias: Object.fromEntries(
+        ['node:http', 'node:https', 'node:crypto', 'node:path', 'aws4'].map(
+          (k) => [k, './src/webPlatform.ts'],
+        ),
+      ),
+      write: false,
+    })
+    const module = { exports: {} as any }
+    const obsidian = {
+      Plugin: class {},
+      Modal: class {},
+      requestUrl: async (opts: any) => {
+        const u = new URL(opts.url)
+        assert.equal(u.origin, 'https://mobile.invalid')
+        const response = await fetch(url + u.pathname.slice(1), {
+          method: opts.method,
+          headers: opts.headers,
+          body: opts.body,
+        })
+        return {
+          status: response.status,
+          headers: Object.fromEntries(response.headers),
+          arrayBuffer: await response.arrayBuffer(),
+        }
+      },
+    }
+    new Function('module', 'require', 'Buffer', bundle.outputFiles[0].text)(
+      module,
+      () => obsidian,
+      undefined,
+    )
+    const { generateKey } = await import('../src/privacy')
+    const recovery = generateKey()
+    const mobile = module.exports.client(
+      {
+        url: 'https://mobile.invalid/',
+        user: 'test',
+        group: 'cross',
+        compatible: false,
+      },
+      'test',
+      recovery,
+    )
+    await mobile.test()
+    const desktop = new Dav(url, 'test', 'test', 60000, false, true, grant)
+      .group('-' + hash('cross').slice(0, 24))
+      .configure(true, recovery)
+    const initial = await desktop.read(false)
+    const bytes = Buffer.from('来自桌面')
+    await desktop.put(bytes)
+    await desktop.commit(
+      {
+        id: initial.index.id,
+        versions: [{ path: 'note.md', hash: hash(bytes), time: Date.now() }],
+      },
+      initial.tag,
+    )
+    const incoming = await mobile.read(false)
+    assert.deepEqual(
+      Buffer.from(await mobile.get(incoming.index.versions[0].hash)),
+      bytes,
+    )
+    const updated = Buffer.from('来自移动端')
+    const browserBytes = (await mobile.get(hash(bytes))).constructor.from(
+      updated,
+    )
+    await mobile.put(browserBytes)
+    incoming.index.versions.push({
+      path: 'note.md',
+      hash: hash(updated),
+      time: Date.now(),
+    })
+    await mobile.commit(incoming.index, incoming.tag)
+    assert.equal((await desktop.read(true)).index.versions.length, 2)
+    assert.deepEqual(await desktop.get(hash(updated)), updated)
+    mobile.close()
+    desktop.close()
   },
 )

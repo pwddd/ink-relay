@@ -8,6 +8,13 @@ buildSync({
   entryPoints: ['src/mobile.ts'],
   outfile: target + '/main.js',
   platform: 'browser',
+  inject: ['src/polyfill.ts'],
+  alias: Object.fromEntries(
+    ['node:http', 'node:https', 'node:crypto', 'node:path', 'aws4'].map((k) => [
+      k,
+      './src/webPlatform.ts',
+    ]),
+  ),
   format: 'cjs',
   external: ['obsidian'],
   bundle: true,
@@ -18,10 +25,10 @@ fs.writeFileSync(
   JSON.stringify(
     {
       ...manifest,
-      name: '续墨 · InkRelay 共享工作区',
+      name: '续墨 · InkRelay 移动版',
       isDesktopOnly: false,
       description:
-        '手动收发 Markdown 副本，加入自托管协作草稿。此轻量版不含桌面自动同步。',
+        '在前台通过 HTTPS WebDAV 同步笔记与附件，支持预演、加密和协作草稿。',
     },
     null,
     2,
@@ -55,6 +62,16 @@ fs.copyFileSync(
   'dist/ink-relay-' + manifest.version + '.zip',
 )
 execFileSync('zip', [
-  '-qj', 'dist/ink-relay-server-' + manifest.version + '.zip',
-  'dist/ink-relay-server.cjs', 'SERVER.md', 'THIRD_PARTY_NOTICES.txt',
+  '-qj',
+  'dist/ink-relay-server-' + manifest.version + '.zip',
+  'dist/ink-relay-server.cjs',
+  'SERVER.md',
+  'THIRD_PARTY_NOTICES.txt',
 ])
+buildSync({
+  entryPoints: ['src/restore.ts'],
+  bundle: true,
+  platform: 'node',
+  outfile: 'dist/ink-relay-restore.cjs',
+  target: 'node22',
+})

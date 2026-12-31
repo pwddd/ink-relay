@@ -1,3 +1,4 @@
+import { WorkspaceHub } from './companion'
 import { Modal, Notice, Plugin } from 'obsidian'
 
 type Locale = 'zh' | 'en'
@@ -7,9 +8,9 @@ function pages(light: boolean, en: boolean): Page[] {
   if (light)
     return [
       [
-        '加入共享工作区',
-        '向工作区管理员获取服务地址和这台设备的令牌。在「共享笔记、协作草稿与设备」中填写。',
-        '轻量版只收发所选笔记，不会自动同步整个库。',
+        '连接 WebDAV',
+        '填写 HTTPS 目录并测试，确认首次预演。自动同步只在前台运行。',
+        '建议先用测试库。也可以通过命令面板单独加入共享工作区。',
       ],
       [
         '先预览，再分享',
@@ -72,7 +73,7 @@ function pages(light: boolean, en: boolean): Page[] {
 class Guide extends Modal {
   private index = 0
   constructor(
-    plugin: Plugin,
+    private plugin: Plugin,
     private light: boolean,
     private en: boolean,
     private finish: () => void,
@@ -118,11 +119,18 @@ class Guide extends Modal {
           this.index--
           this.draw()
         }
+    if (last && this.light)
+      actions.createEl('button', { text: '打开共享工作区' }).onclick = () => {
+        this.close()
+        new WorkspaceHub(
+          this.plugin as ConstructorParameters<typeof WorkspaceHub>[0],
+        ).open()
+      }
     const next = actions.createEl('button', {
       cls: 'mod-cta',
       text: last
         ? this.light
-          ? '打开共享工作区'
+          ? '设置同步'
           : tr('前往连接设置', 'Open connection settings')
         : tr('下一步', 'Next'),
     })

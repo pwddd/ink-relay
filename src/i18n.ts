@@ -181,7 +181,7 @@ const en: Record<string, string> = {
   版本历史: 'History',
   设备: 'Devices',
   任务与性能: 'Performance',
-  快照与空间: 'Snapshots',
+  恢复与空间: 'Recovery and storage',
   诊断: 'Diagnostics',
   '续墨 · 同步中心': 'InkRelay · Sync center',
   '搜索笔记、文件夹或设备': 'Search notes, folders or devices',

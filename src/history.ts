@@ -304,6 +304,28 @@ export class Archive {
       return { rows: this.rows.slice().reverse(), bytes: this.used }
     })
   }
+  async quarantine() {
+    return this.serial(async () => {
+      const live = await this.checkRecords(this.rows)
+      await this.flush()
+      const folder = 'unreferenced-' + randomUUID()
+      let bytes = 0,
+        count = 0
+      for (const [id, size] of this.sizes) {
+        if (live.has(id)) continue
+        const path = join(this.dir, id)
+        if (hash(await read(path, maxFile)) !== id)
+          throw Error('未引用对象校验失败，已保留')
+        if (!count) await fs.mkdir(join(this.dir, folder), { mode: 0o700 })
+        await fs.rename(path, join(this.dir, folder, id))
+        this.sizes.delete(id)
+        this.used -= size
+        count++
+        bytes += size
+      }
+      return { count, bytes, folder }
+    })
+  }
   async prune() {
     return this.serial(async () => {
       const counts = new Map<string, number>()

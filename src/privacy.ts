@@ -9,7 +9,13 @@ import {
 import type { Config } from './main'
 
 const magic = Buffer.from('INKRELAY1\0')
-export const generateKey = () => randomBytes(32).toString('base64url')
+const encode = (b: Buffer) =>
+  b
+    .toString('base64')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '')
+export const generateKey = () => encode(randomBytes(32))
 export type Keys = { recovery?: string; session?: string }
 export function storedKeys(
   c: Config,
@@ -26,14 +32,14 @@ export class Envelope {
   constructor(encoded: string) {
     if (
       !/^[\w-]{43}$/.test(encoded) ||
-      Buffer.from(encoded, 'base64url').toString('base64url') !== encoded
+      encode(Buffer.from(encoded, 'base64')) !== encoded
     )
       throw Error('请输入完整的 43 位恢复密钥')
     const derive = (label: string) =>
       Buffer.from(
         hkdfSync(
           'sha256',
-          Buffer.from(encoded, 'base64url'),
+          Buffer.from(encoded, 'base64'),
           'ink-relay-v1',
           label,
           32,

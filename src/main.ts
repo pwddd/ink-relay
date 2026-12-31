@@ -1,5 +1,6 @@
+import { Round, type Summary } from './diagnosis'
 import { Report } from './report'
-import { selected } from './preferences'
+import { selected, advanced } from './preferences'
 import { registerGuide } from './guide'
 import { registerHub } from './companion'
 import { storedKeys } from './privacy'
@@ -18,6 +19,9 @@ import { counts, explain, Hints, Mode } from './feedback'
 import { Center, Compare, Settings, Downloads } from './ui'
 
 export const defaults = {
+  badges: true,
+  deviceGroup: '',
+  lanPath: '',
   channel: 'webdav' as Channel,
   region: 'us-east-1',
   hubUrl: '',
@@ -48,6 +52,7 @@ export const defaults = {
   mode: 'standard' as Mode,
   notesOnly: false,
   hiddenFiles: false,
+  advancedFiles: [] as string[],
   preferenceFiles: [] as string[],
   maxMB: 64,
   autoMerge: false,
@@ -66,6 +71,7 @@ export function loadConfig(saved?: Partial<Config> | null): Config {
   const config = { ...structuredClone(defaults), ...saved }
 
   config.preferenceFiles = selected(config)
+  config.advancedFiles = advanced(config)
   config.hiddenFiles = config.hiddenFiles === true
   // Earlier versions enabled presence by default. Ask for fresh consent.
   if (saved?.privacyVersion !== defaults.privacyVersion) {
@@ -171,7 +177,7 @@ export default class InkRelay extends Plugin {
   get transfer() {
     return this.dav?.stats
   }
-  async maintenance(job: 'audit' | 'clear' | 'measure' | number) {
+  async maintenance(job: 'audit' | 'export' | 'clear' | 'measure' | number) {
     const e = this.engine,
       d = this.disk
     if (!e || !d || this.busy || e.preview)
@@ -218,8 +224,11 @@ export default class InkRelay extends Plugin {
                 .slice(0, 100)
                 .map(([p, msg]) => '\n' + this.t(msg) + ' · ' + p)
                 .join('')
-      } else if (typeof job === 'number') {
-        const r = await e.recover(e.snapshots[job])
+      } else if (typeof job === 'number' || job === 'export') {
+        const r =
+          job === 'export'
+            ? await e.exportCurrent()
+            : await e.recover(e.snapshots[job])
         this.report =
           this.config.language === 'en'
             ? 'Exported ' + r.count + ' files to WebDAV-Recovery/' + r.group
@@ -272,6 +281,7 @@ export default class InkRelay extends Plugin {
   lastSuccess = 0
   problem?: ReturnType<typeof explain>
   blocked = false
+  summaries: Summary[] = []
   diagnostics: { time: number; message: string }[] = []
   activeNote() {
     const view = this.app.workspace.getActiveViewOfType(MarkdownView)
@@ -577,6 +587,84 @@ export default class InkRelay extends Plugin {
     this.app.workspace.onLayoutReady(() => {
       const v = this.app.vault
       this.registerEvent(
+        this.app.workspace.on('file-menu', (menu, f) => {
+          const e = this.engine
+          if (
+            !e ||
+            !(f instanceof TFile) ||
+            /\.(md|canvas|base)$/i.test(f.path) ||
+            !this.disk?.allowed(f.path)
+          )
+            return
+          const path = f.path
+          const pinned = e.pinned.has(path)
+          const add = (label: string, mode: 'pin' | 'unpin' | 'release') =>
+            menu.addItem((item) =>
+              item.setTitle(label).onClick(async () => {
+                if (
+                  this.busy ||
+                  this.blocked ||
+                  e !== this.engine ||
+                  e.preview
+                ) {
+                  new Notice('请先完成当前同步')
+                  return
+                }
+                this.busy = true
+                try {
+                  const dest = await e.manage(path, mode)
+                  new Notice(
+                    dest
+                      ? '远端副本已校验，本机文件已移至 ' + dest
+                      : mode === 'pin'
+                        ? '已设为本机常驻'
+                        : '已取消常驻',
+                  )
+                } catch (err) {
+                  new Notice(String(err))
+                } finally {
+                  this.busy = false
+                  this.now()
+                }
+              }),
+            )
+          add(
+            pinned ? '续墨 · 取消常驻' : '续墨 · 本机常驻',
+            pinned ? 'unpin' : 'pin',
+          )
+          if (!pinned) add('续墨 · 仅保留云端副本（本机移入废纸篓）', 'release')
+        }),
+      )
+      const paint = () => {
+        if (document.hidden) return
+        const e = this.config.badges ? this.engine : undefined
+        document
+          .querySelectorAll<HTMLElement>('.nav-file-title[data-path]')
+          .forEach((node) => {
+            const p = node.dataset.path!
+            const status = !e
+              ? ''
+              : e.issues.has(p)
+                ? '待确认'
+                : e.inFlight.has(p)
+                  ? '同步中'
+                  : this.pending.has(p) || e.queued.has(p)
+                    ? '等待中'
+                    : e.pinned.has(p)
+                      ? '常驻'
+                      : ''
+            if (status && node.dataset.inkRelay !== status)
+              node.dataset.inkRelay = status
+            if (!status && node.dataset.inkRelay) delete node.dataset.inkRelay
+          })
+      }
+      this.registerInterval(window.setInterval(paint, 1200))
+      this.register(() =>
+        document
+          .querySelectorAll('[data-ink-relay]')
+          .forEach((x) => x.removeAttribute('data-ink-relay')),
+      )
+      this.registerEvent(
         this.app.workspace.on('active-leaf-change', () => {
           this.interaction = Date.now()
           this.drawHint()
@@ -709,6 +797,7 @@ export default class InkRelay extends Plugin {
       versions: this.engine?.versionCount,
       counts: counts(this.engine?.issues ?? new Map()),
       transfer: this.transfer,
+      recent: this.summaries,
     }
     await this.recoveryDisk().exportFile(
       group,
@@ -829,7 +918,11 @@ export default class InkRelay extends Plugin {
           .map((x) => x.trim().replace(/\/+$/, ''))
           .filter(Boolean),
         c.lazy,
-        { hiddenFiles: c.hiddenFiles, preferenceFiles: selected(c) },
+        {
+          hiddenFiles: c.hiddenFiles,
+          preferenceFiles: selected(c),
+          advancedFiles: advanced(c),
+        },
       )
       if (this.archive) {
         this.archive.quota = Math.max(1, c.historyMB) * 1048576
@@ -895,6 +988,10 @@ export default class InkRelay extends Plugin {
     const started = Date.now()
     this.busy = true
     window.clearTimeout(this.poll)
+    const backend = this.dav
+    const round = backend ? new Round(backend.stats) : undefined
+    if (backend) backend.round = engine.roundInfo = round
+    let failed = false
     const dirty = this.full ? undefined : this.pending
     this.pending = new Set()
     this.full = false
@@ -925,6 +1022,7 @@ export default class InkRelay extends Plugin {
         (v) => !v.removed && !v.remote && explain(v.message).critical,
       )
       if (fatal) {
+        round?.classify(fatal.message)
         this.fault(fatal.message)
         return false
       }
@@ -952,6 +1050,8 @@ export default class InkRelay extends Plugin {
       return !choice || !engine.issues.has(choice.path)
     } catch (e) {
       if (engine !== this.engine) return false
+      failed = true
+      round?.classify(e)
       engine.approved = ''
       engine.preview = undefined
       this.full = true
@@ -959,6 +1059,25 @@ export default class InkRelay extends Plugin {
       this.fault(e)
       return false
     } finally {
+      if (round && backend) {
+        this.summaries.unshift(
+          round.finish(
+            engine !== this.engine
+              ? '已暂停'
+              : failed || this.blocked
+                ? '未完成'
+                : engine.preview
+                  ? '等待确认'
+                  : engine.issues.size
+                    ? '有待处理项'
+                    : '完成',
+            engine.issues.size,
+            engine.deferred.size,
+          ),
+        )
+        this.summaries.splice(20)
+        backend.round = engine.roundInfo = undefined
+      }
       this.lastDuration = Date.now() - started
       this.rounds++
       this.busy = false

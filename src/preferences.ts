@@ -51,12 +51,15 @@ export const preferences = [
   ],
 ] as const
 export type OptionalScope = {
+  advancedFiles?: string[]
   hiddenFiles?: boolean
   preferenceFiles?: string[]
 }
 export const prefPath = (name: string) => '.obsidian/' + name
 const paths = new Set(preferences.map(([file]) => prefPath(file)))
-export const preference = (path: string) => paths.has(path)
+export const preference = (path: string) =>
+  paths.has(path) ||
+  (path.startsWith('.obsidian/') && extraName(path.slice(10)))
 export function selected(o: OptionalScope) {
   return preferences
     .map(([file]) => file)
@@ -65,4 +68,43 @@ export function selected(o: OptionalScope) {
     )
 }
 export const hasExtras = (o: OptionalScope) =>
-  o.hiddenFiles === true || selected(o).length > 0
+  o.hiddenFiles === true || allFiles(o).length > 0
+// Separate consent from the original fixed list, including on config migration.
+export const extended = [
+  ['app.json', '编辑与文件', 'Editor and files'],
+  ['core-plugins.json', '核心插件开关（仅副本）', 'Core plugins (copy only)'],
+  [
+    'community-plugins.json',
+    '社区插件启用清单（仅副本）',
+    'Community plugin list (copy only)',
+  ],
+] as const
+export function extraName(name: string) {
+  if (typeof name !== 'string' || name.length > 200) return false
+  if (extended.some(([n]) => n === name)) return true
+  if (
+    !/^(?:snippets\/[^/]+\.css|themes\/[^/]+\/(theme\.css|manifest\.json)|plugins\/[a-z0-9][a-z0-9_-]*\/(main\.js|manifest\.json|styles\.css|data\.json))$/.test(
+      name,
+    )
+  )
+    return false
+  return name
+    .split('/')
+    .every(
+      (s) =>
+        /^[\p{L}\p{N}_-][\p{L}\p{N} _.()-]*$/u.test(s) &&
+        s === s.trim() &&
+        !s.endsWith('.') &&
+        !/^(ink-relay|con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(s),
+    )
+}
+export const staged = (p: string) =>
+  /^\.obsidian\/(?:plugins\/|core-plugins\.json$|community-plugins\.json$)/.test(
+    p,
+  )
+export function advanced(o: OptionalScope): string[] {
+  return Array.isArray(o.advancedFiles)
+    ? [...new Set(o.advancedFiles.filter(extraName))].sort()
+    : []
+}
+export const allFiles = (o: OptionalScope) => [...selected(o), ...advanced(o)]

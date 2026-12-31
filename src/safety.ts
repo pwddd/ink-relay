@@ -56,6 +56,8 @@ export async function plan(
   now = Date.now(),
   checked?: Map<string, string | undefined>,
   force = false,
+  cloud = new Set<string>(),
+  pinned = new Set<string>(),
 ) {
   const entries: Preview['entries'] = [],
     signature: string[] = []
@@ -79,7 +81,7 @@ export async function plan(
     try {
       const large =
         (disk.size?.(p) ?? 0) > 8388608 && disk.fingerprint
-          ? await disk.fingerprint(p)
+          ? await (disk.scan ? disk.scan(p) : disk.fingerprint(p))
           : undefined
       const b = large ?? (await disk.read(p))
       local = large?.id ?? (Buffer.isBuffer(b) ? hash(b) : undefined)
@@ -109,14 +111,16 @@ export async function plan(
       }
     } else if (local === v?.hash) {
       if (first && local) action = '内容一致'
-    } else if (!local && old && seen.get(p) === v?.hash && !intents.has(p)) {
+    } else if (!local && cloud.has(p))
+      action = pinned.has(p) ? '下载' : '附件按需下载'
+    else if (!local && old && seen.get(p) === v?.hash && !intents.has(p)) {
       continue
     } else if (!local && old) {
       action = intents.get(p)?.target ? '移动' : '本机缺失'
       if (seen.get(p) !== v?.hash) missing++
     } else if (!local)
       action =
-        disk.lazy && !preference(p) && !/\.md$/i.test(p)
+        disk.lazy && !pinned.has(p) && !preference(p) && !/\.md$/i.test(p)
           ? '附件按需下载'
           : '下载'
     else if (!v) {

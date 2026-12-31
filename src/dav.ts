@@ -128,6 +128,28 @@ export class Dav implements StorageBackend {
   parts?: PartCache
   urgent = () => false
   maxBytes = maxFile
+  round?: import('./diagnosis').Round
+  lan?: PartCache
+  group(suffix: string) {
+    if (suffix)
+      this.url.pathname = this.url.pathname.replace(
+        /safe-sync-v1\/$/,
+        'safe-sync-v1' + suffix + '/',
+      )
+    return this
+  }
+  private async cached(id: string) {
+    if (!this.lan) return
+    const data = await this.lan.part(id).catch(() => undefined)
+    if (data && hash(data) === id) {
+      this.stats.reused += data.length
+      if (this.round) this.round.lan += data.length
+      return data
+    }
+  }
+  private share(id: string, b: Buffer) {
+    if (this.lan) void this.lan.storePart(id, b).catch(() => {})
+  }
   stats = { requests: 0, received: 0, sent: 0, skipped: 0, reused: 0 }
 
   private url: URL
@@ -206,13 +228,50 @@ export class Dav implements StorageBackend {
     const protectedObject =
       name === 'index.json' || /^(?:parts-)?[a-f0-9]{64}(?:\.json)?$/.test(name)
     const env = protectedObject ? this.envelope : undefined
-    const result = await this.wire(
-      method,
-      env ? env.name(name) : name,
-      headers,
-      env && body ? env.seal(name, body) : body,
-      cleanup,
-    )
+    const op =
+      method +
+      ' ' +
+      (!name
+        ? '目录'
+        : name === 'index.json'
+          ? '索引'
+          : protectedObject
+            ? '内容'
+            : name.startsWith('live/')
+              ? '在线状态'
+              : '写入保护')
+    const send = () => {
+      if (this.round)
+        this.round.operations[op] = (this.round.operations[op] || 0) + 1
+      return this.wire(
+        method,
+        env ? env.name(name) : name,
+        headers,
+        env && body ? env.seal(name, body) : body,
+        cleanup,
+      )
+    }
+    const retryable =
+      !cleanup &&
+      (!this.transport?.folder || this.transport.mobile) &&
+      (method === 'GET' || method === 'PROPFIND') &&
+      !name.startsWith('live/')
+    let result: ResponseData | undefined
+    try {
+      result = await send()
+    } catch (e) {
+      if (
+        !retryable ||
+        !/超时|EAI_AGAIN|ECONNRESET|ETIMEDOUT|socket hang up/i.test(String(e))
+      )
+        throw e
+    }
+    if (!result || (retryable && [502, 503, 504].includes(result.status))) {
+      this.controller.signal.throwIfAborted()
+      if (this.round) this.round.retries++
+      await new Promise((r) => setTimeout(r, 180 + Math.random() * 240))
+      result = await send()
+    }
     if (method === 'GET' && result.status === 200 && protectedObject) {
       if (env) result.data = env.open(name, result.data)
       else if (name === 'index.json' && Envelope.wrapped(result.data))
@@ -305,11 +364,28 @@ export class Dav implements StorageBackend {
           )
         },
       )
-      const timer = setTimeout(
-        () => req.destroy(Error('WebDAV 超时')),
-        name.startsWith('live/') ? Math.min(4500, this.timeout) : this.timeout,
-      )
-      req.on('close', () => clearTimeout(timer))
+      const fail = () => req.destroy(Error('WebDAV 超时'))
+      const timer = setTimeout(fail, Math.min(5000, this.timeout))
+      req.on('socket', (s) => {
+        if (!s.connecting) clearTimeout(timer)
+        else s.once('connect', () => clearTimeout(timer))
+      })
+      const delay = payload
+        ? this.timeout
+        : Math.min(
+            this.timeout,
+            name.startsWith('live/')
+              ? 4500
+              : name === 'index.json'
+                ? 10000
+                : 8000,
+          )
+      req.setTimeout(delay, fail)
+      const deadline = payload ? undefined : setTimeout(fail, delay)
+      req.on('close', () => {
+        clearTimeout(timer)
+        clearTimeout(deadline)
+      })
       req.on('error', reject)
       req.end(body)
     })
@@ -348,7 +424,7 @@ export class Dav implements StorageBackend {
   }
   async test(progress?: (step: 'access' | 'write' | 'history') => void) {
     progress?.('access')
-    if (!this.transport) {
+    if (!this.transport || this.transport.mobile) {
       const response = await this.request('PROPFIND', '../', { Depth: '0' })
       this.expect(response.status, 207)
     }
@@ -366,7 +442,11 @@ export class Dav implements StorageBackend {
   private expect(status: number, ...allowed: number[]) {
     if (!allowed.includes(status))
       throw Error(
-        (this.signing ? 'S3' : this.transport?.folder ? 'Folder' : 'WebDAV') +
+        (this.signing
+          ? 'S3'
+          : this.transport?.folder && !this.transport.mobile
+            ? 'Folder'
+            : 'WebDAV') +
           ' HTTP ' +
           status,
       )
@@ -380,12 +460,37 @@ export class Dav implements StorageBackend {
     this.checked = false
     // Some WebDAV servers briefly lock the shared namespace during concurrent starts.
     // Retry only a definitive Locked on the container, never the publish lock.
-    let root = await this.request('MKCOL', '')
-    for (let i = 0; root.status === 423 && !this.transport && i < 4; i++) {
+    const ensure = async () => {
+      try {
+        return await this.request('MKCOL', '')
+      } catch (e) {
+        if (
+          (this.transport && !this.transport.mobile) ||
+          !/超时|ETIMEDOUT|ECONNRESET|socket hang up/i.test(String(e))
+        )
+          throw e
+        if (this.round) this.round.probes++
+        const probe = await this.request('PROPFIND', '', { Depth: '0' })
+        if (
+          probe.status !== 207 ||
+          !/<(?:[\w.-]+:)?collection[\s/>]/i.test(probe.data.toString())
+        )
+          throw e
+        return { status: 405 }
+      }
+    }
+    let root = await ensure()
+    for (
+      let i = 0;
+      root.status === 423 &&
+      (!this.transport || this.transport.mobile) &&
+      i < 4;
+      i++
+    ) {
       await new Promise((resolve) =>
         setTimeout(resolve, (60 + Math.random() * 60) * 2 ** i),
       )
-      root = await this.request('MKCOL', '')
+      root = await ensure()
     }
     if (root.status === 423) throw Error('同步根目录锁占用，请稍后重试')
     this.expect(root.status, 201, 405, 403)
@@ -666,16 +771,20 @@ export class Dav implements StorageBackend {
       412,
     )
     await this.object(id)
+    this.share(id, data)
   }
 
   async get(id: string, fresh = false): Promise<Buffer> {
     if (!validHash(id)) throw Error('无效对象名')
+    const hit = !fresh && (await this.cached(id))
+    if (hit && hit.length <= this.maxBytes) return hit
     const original = await this.request('GET', id)
     if (original.status !== 404 || !this.segmented) {
       this.expect(original.status, 200)
       if (!fresh && original.data.length > this.maxBytes)
         throw Error('跳过大文件')
       if (hash(original.data) !== id) throw Error('远端文件校验失败')
+      this.share(id, original.data)
       return original.data
     }
     const m = await this.request('GET', 'parts-' + id + '.json')
@@ -734,7 +843,8 @@ export class Dav implements StorageBackend {
       if (!fresh && this.urgent()) throw Error('优先同步当前笔记')
       let b = fresh ? undefined : await this.parts?.part(k)
       if (!b || hash(b) !== k) {
-        b = await this.object(k)
+        b = (!fresh && (await this.cached(k))) || (await this.object(k))
+        if (!fresh) this.share(k, b)
         if (!fresh) await this.parts?.storePart(k, b)
       } else this.stats.reused += b.length
       if (b.length !== Math.min(partSize, size - i * partSize))

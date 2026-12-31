@@ -485,3 +485,124 @@ test('WebDAV identity stays stable and prior format two heads retain every versi
   assert.equal(next.writer, require('../manifest.json').version)
   assert.deepEqual(next.tail, original.tail)
 })
+test('release verifies remote, survives restart and never propagates a delete', async (t) => {
+  const { make } = await lab(t)
+  const a = await make('A')
+  await a.write('x.pdf', 'original')
+  await a.engine.run()
+  await a.engine.manage('x.pdf', 'pin')
+  await assert.rejects(a.engine.manage('x.pdf', 'release'))
+  await a.engine.manage('x.pdf', 'unpin')
+  await a.write('x.pdf', 'changed')
+  await assert.rejects(a.engine.manage('x.pdf', 'release'))
+  await a.write('x.pdf', 'original')
+  const peer = await make('B')
+  await peer.engine.run()
+  await peer.write('new.md', 'other change')
+  await peer.engine.run()
+  await assert.rejects(a.engine.manage('x.pdf', 'release'), /远端版本/)
+  assert.equal((await a.disk.read('x.pdf'))?.toString(), 'original')
+  await a.engine.run()
+  await a.engine.manage('x.pdf', 'release')
+  a.engine.smart = true
+  a.engine.noteRemoval('x.pdf')
+  await a.engine.run()
+  assert.ok(a.engine.deferred.has('x.pdf'))
+  assert(!a.engine.issues.has('x.pdf'))
+  const b = await make('A')
+  b.engine.smart = true
+  await b.engine.run()
+  assert.ok(b.engine.deferred.has('x.pdf'))
+  assert.equal((await b.engine.audit()).drift, 0)
+  await b.engine.manage('x.pdf', 'pin')
+  await b.engine.run(new Set())
+  assert.equal((await b.disk.read('x.pdf'))?.toString(), 'original')
+  assert(!b.engine.cloud.has('x.pdf'))
+  assert.equal(b.engine.history.filter(v => v.path === 'x.pdf').length, 1)
+})
+test('archive quarantine moves only proven orphans and retains all live bytes', async (t) => {
+  const { make } = await lab(t)
+  const a = await make('A')
+  await a.archive.capture('doc.md', Buffer.from('live'), true)
+  const dir = join(a.path, '.plugin', 'history')
+  await fs.writeFile(join(dir, hash('extra')), 'extra')
+  const b = await make('A')
+  const result = await b.archive.quarantine()
+  assert.equal(result.count, 1)
+  assert.equal(
+    (await fs.readFile(join(dir, result.folder, hash('extra')))).toString(),
+    'extra',
+  )
+  assert.equal((await b.archive.verify()).objects, 1)
+})
+test('groups isolate state and encrypted LAN hits never substitute for remote verification', async (t) => {
+  const { make, root, dir } = await lab(t)
+  const { generateKey } = await import('../src/privacy')
+  const { restore } = await import('../src/restore')
+  const { Round } = await import('../src/diagnosis')
+  const recovery = generateKey()
+  const a = await make('A'),
+    b = await make('B')
+  const lanPath = join(root, 'cache')
+  await fs.mkdir(lanPath)
+  const config = {
+    channel: 'folder',
+    url: dir,
+    deviceGroup: 'team',
+    encrypted: true,
+    lanPath,
+  } as Config
+  const d = connect(config, '', a.path, { recovery })
+  const data = Buffer.alloc(70000, 8),
+    id = hash(data)
+  await a.write('doc.bin', data)
+  await new Engine(d, a.disk).run()
+  const other = { ...config, deviceGroup: '' }
+  assert.notEqual(identity(other), identity(config))
+  assert.equal(
+    (await connect(other, '', a.path, { recovery }).read(false)).tag,
+    '',
+  )
+  const remote = join(dir, 'ink-relay-v2-' + hash('team').slice(0, 24))
+  const out = join(root, 'restore')
+  assert.equal(await restore(remote, out, recovery), 1)
+  assert.deepEqual(await fs.readFile(join(out, 'doc.bin')), data)
+  await assert.rejects(restore(remote, out, recovery))
+  await assert.rejects(restore(remote, out + '2', generateKey()))
+  const peer = connect(config, '', b.path, { recovery })
+  const round = (peer.round = new Round(peer.stats))
+  const object = d.envelope!.name(id)
+  const cache = join(
+    lanPath,
+    'ink-relay-v2-cache-' + hash('team').slice(0, 24),
+    object,
+  )
+  const sealed = await fs.readFile(cache)
+  assert(!sealed.equals(data))
+  assert.deepEqual(await peer.get(id), data)
+  assert.equal(round.lan, data.length)
+  await fs.writeFile(cache, 'bad')
+  assert.deepEqual(await peer.get(id), data)
+  await fs.writeFile(cache, sealed)
+  await fs.unlink(join(remote, object))
+  await assert.rejects(peer.get(id, true))
+})
+test('preview checkpoint survives restart but invalidates a same-size rewrite', async (t) => {
+  const { make } = await lab(t)
+  const a = await make('A')
+  await a.write('big', Buffer.alloc(9 * 1048576, 1))
+  const result = await a.disk.scan('big')
+  await a.disk.flushScan()
+  const b = await make('A')
+  const raw = b.disk.fingerprint.bind(b.disk)
+  let reads = 0
+  b.disk.fingerprint = (p) => {
+    reads++
+    return raw(p)
+  }
+  assert.equal((await b.disk.scan('big')).id, result.id)
+  assert.equal(reads, 0)
+  await b.write('big', Buffer.alloc(9 * 1048576, 2))
+  assert.notEqual((await b.disk.scan('big')).id, result.id)
+  assert.equal(reads, 1)
+})
